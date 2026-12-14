@@ -1,0 +1,2 @@
+/travel /index.html 200
+/travel/assets/* /assets/:splat 200

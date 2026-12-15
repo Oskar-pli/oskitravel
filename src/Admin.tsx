@@ -226,7 +226,7 @@ export default function Admin() {
         <div className="admin-section-title"><strong>{isNew ? "Nowa propozycja" : "Edytuj wyjazd"}</strong><small>Wszystkie pola zapisujemy w prywatnej bazie D1.</small></div>
         <nav className="admin-tabs" aria-label="Sekcje edycji">
           <button type="button" className={adminTab === "route" ? "active" : ""} onClick={() => setAdminTab("route")}>1. Trasa i Etapy</button>
-          <button type="button" className={adminTab === "map" ? "active" : ""} onClick={() => setAdminTab("map")}>2. Punkty na Mapie</button>
+          <button type="button" className={adminTab === "map" ? "active" : ""} onClick={() => setAdminTab("map")}>2. Mapa</button>
           <button type="button" className={adminTab === "costs" ? "active" : ""} onClick={() => setAdminTab("costs")}>3. Koszty i Zniżka PKP</button>
           <button type="button" className={adminTab === "gear" ? "active" : ""} onClick={() => setAdminTab("gear")}>4. Zdjęcia i Ekwipunek</button>
         </nav>

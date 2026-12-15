@@ -16,21 +16,8 @@ interface D1Binding {
   batch<T = unknown>(statements: D1Statement[]): Promise<D1Result<T>[]>;
 }
 
-interface R2Object {
-  body: ReadableStream;
-  httpEtag: string;
-  httpMetadata?: { contentType?: string };
-  writeHttpMetadata(headers: Headers): void;
-}
-
-interface R2Bucket {
-  put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string; cacheControl?: string } }): Promise<unknown>;
-  get(key: string): Promise<R2Object | null>;
-}
-
 interface Env {
   DB: D1Binding;
-  BUCKET: R2Bucket;
   ADMIN_PIN: string;
   SESSION_SECRET: string;
 }
@@ -74,9 +61,27 @@ interface TripPayload {
   trainLegs: TrainLegPayload[];
   days: number;
   transport: string;
-  quote: Record<string, number>;
+  quote: {
+    consumption: number;
+    fuelPrice: number;
+    stayPerNight: number;
+    tolls: number;
+    foodPerPersonDay: number;
+    activitiesPerPerson: number;
+    bufferPercent: number;
+    expenses?: ExpensePayload[];
+  };
   details: Record<string, unknown>;
   gearItems?: Array<{ id?: string; name: string; category?: string }>;
+}
+
+type ExpenseCategory = "train" | "ferry" | "stay" | "food" | "other";
+
+interface ExpensePayload {
+  name: string;
+  category: ExpenseCategory;
+  amount: number;
+  perPerson: boolean;
 }
 
 interface TripRow {
@@ -121,6 +126,20 @@ const json = (body: unknown, status = 200, headers?: HeadersInit) => new Respons
 });
 
 const fail = (message: string, status: number) => json({ error: message }, status);
+
+function categorizedExpenses(trip: Pick<TripPayload, "distanceKm" | "days" | "trainLegs" | "quote">): ExpensePayload[] {
+  return [
+    ...trip.trainLegs.flatMap((leg) => [
+      { name: "Bilet pasażerski", category: "train" as const, amount: leg.regularTicketPrice, perPerson: true },
+      { name: "Przewóz roweru", category: "other" as const, amount: leg.bikeTicketPrice, perPerson: true },
+    ]),
+    { name: "Dojazd", category: "other", amount: trip.distanceKm * trip.quote.consumption / 100 * trip.quote.fuelPrice, perPerson: false },
+    { name: "Noclegi", category: "stay", amount: trip.quote.stayPerNight * Math.max(trip.days - 1, 1), perPerson: false },
+    { name: "Promy i lokalny transport", category: "ferry", amount: trip.quote.tolls, perPerson: false },
+    { name: "Jedzenie", category: "food", amount: trip.quote.foodPerPersonDay * trip.days, perPerson: true },
+    { name: "Atrakcje", category: "other", amount: trip.quote.activitiesPerPerson, perPerson: true },
+  ];
+}
 
 function constantTimeEqual(left: string, right: string): boolean {
   const encoder = new TextEncoder();
@@ -172,6 +191,9 @@ async function requireAdmin(request: Request, env: Env): Promise<Response | null
 function parseTrip(row: TripRow): TripPayload & { voteCounts?: Record<string, number> } {
   const contents = JSON.parse(row.trip_json) as Record<string, unknown> & { details?: Record<string, unknown> };
   const details = contents.details ?? contents;
+  const trainLegs = JSON.parse(row.train_legs_json) as TrainLegPayload[];
+  const quote = JSON.parse(row.quote_json) as TripPayload["quote"];
+  const expenses = quote.expenses ?? categorizedExpenses({ distanceKm: row.distance_km, days: row.days, trainLegs, quote });
   return {
     id: row.id,
     slug: row.slug,
@@ -188,10 +210,10 @@ function parseTrip(row: TripRow): TripPayload & { voteCounts?: Record<string, nu
     elevationGainM: row.elevation_gain_m,
     surfaceType: row.surface_type,
     komootUrl: row.komoot_url,
-    trainLegs: JSON.parse(row.train_legs_json) as TrainLegPayload[],
+    trainLegs,
     days: row.days,
     transport: row.transport,
-    quote: JSON.parse(row.quote_json) as Record<string, number>,
+    quote: { ...quote, expenses },
     details,
   };
 }
@@ -216,8 +238,19 @@ function validTrip(value: unknown): value is TripPayload {
     && Number.isInteger(trip.days) && (trip.days ?? 0) > 0 && (trip.days ?? 999) <= 365
     && typeof trip.transport === "string" && trip.transport.length <= 80
     && !!trip.quote && typeof trip.quote === "object"
+    && ["consumption", "fuelPrice", "stayPerNight", "tolls", "foodPerPersonDay", "activitiesPerPerson", "bufferPercent"].every((key) => typeof trip.quote?.[key as keyof TripPayload["quote"]] === "number" && Number.isFinite(trip.quote[key as keyof TripPayload["quote"]] as number))
+    && (trip.quote.expenses === undefined || (Array.isArray(trip.quote.expenses) && trip.quote.expenses.every(isValidExpense)))
     && !!trip.details && typeof trip.details === "object"
     && (trip.gearItems === undefined || (Array.isArray(trip.gearItems) && trip.gearItems.every((item) => !!item && typeof item.name === "string" && item.name.trim().length > 0 && item.name.length <= 120 && (item.category === undefined || (typeof item.category === "string" && item.category.length <= 60)))));
+}
+
+function isValidExpense(value: unknown): value is ExpensePayload {
+  if (!value || typeof value !== "object") return false;
+  const expense = value as Partial<ExpensePayload>;
+  return typeof expense.name === "string" && expense.name.length > 0 && expense.name.length <= 160
+    && ["train", "ferry", "stay", "food", "other"].includes(expense.category ?? "")
+    && typeof expense.amount === "number" && Number.isFinite(expense.amount) && expense.amount >= 0
+    && typeof expense.perPerson === "boolean";
 }
 
 function isValidTrainLeg(value: unknown): value is TrainLegPayload {
@@ -239,6 +272,7 @@ function isValidTrainLeg(value: unknown): value is TrainLegPayload {
 
 function normalizedTrip(value: TripPayload) {
   const details = value.details;
+  const expenses = categorizedExpenses(value);
   return {
     id: value.id,
     slug: value.slug,
@@ -258,7 +292,7 @@ function normalizedTrip(value: TripPayload) {
     trainLegs: value.trainLegs,
     days: value.days,
     transport: value.transport.trim(),
-    quote: value.quote,
+    quote: { ...value.quote, expenses },
     details,
   };
 }
@@ -432,33 +466,54 @@ async function handle(request: Request, env: Env): Promise<Response> {
     let key: string;
     try { key = decodeURIComponent(imageMatch[1]); } catch { return fail("Nieprawidłowy adres obrazu.", 400); }
     if (!/^[a-zA-Z0-9._/-]{1,300}$/.test(key) || key.includes("..") || key.startsWith("/")) return fail("Nieprawidłowy klucz obrazu.", 400);
-    const object = await env.BUCKET.get(key);
-    if (!object) return fail("Nie znaleźliśmy tego obrazu.", 404);
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set("ETag", object.httpEtag);
-    headers.set("Cache-Control", "public, max-age=31536000, immutable, stale-while-revalidate=86400");
-    headers.set("X-Content-Type-Options", "nosniff");
-    return new Response(object.body, { headers });
+    const row = await env.DB.prepare("SELECT content_type, data_base64 FROM images WHERE key = ?").bind(key).first<{ content_type: string; data_base64: string }>();
+    if (!row) return fail("Nie znaleźliśmy tego obrazu.", 404);
+    const decoded = atob(row.data_base64);
+    const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+    return new Response(bytes, { headers: {
+      "Content-Type": row.content_type,
+      "Cache-Control": "public, max-age=31536000",
+      "X-Content-Type-Options": "nosniff",
+    } });
   }
 
   if (path === "/api/upload" && method === "POST") {
     const denied = await requireAdmin(request, env);
     if (denied) return denied;
     const length = Number(request.headers.get("Content-Length") ?? 0);
-    if (length > 6 * 1024 * 1024) return fail("Zdjęcie jest za duże. Maksymalny rozmiar to 6 MB.", 413);
-    let form: FormData;
-    try { form = await request.formData(); } catch { return fail("Nie udało się odczytać przesłanego pliku.", 400); }
-    const file = form.get("file");
-    if (!(file instanceof File)) return fail("W formularzu brakuje pliku.", 400);
-    if (file.size === 0 || file.size > 6 * 1024 * 1024) return fail("Plik musi mieć od 1 bajta do 6 MB.", 413);
-    const types: Record<string, string> = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" };
-    const extension = types[file.type];
-    if (!extension) return fail("Dozwolone są obrazy WebP, JPEG i PNG.", 415);
-    const key = `trips/${crypto.randomUUID()}.${extension}`;
-    await env.BUCKET.put(key, await file.arrayBuffer(), { httpMetadata: { contentType: file.type, cacheControl: "public, max-age=31536000, immutable" } });
+    const maxImageBytes = 2 * 1024 * 1024;
+    if (length > 3 * 1024 * 1024) return fail("Zdjęcie jest za duże. Maksymalny rozmiar to 2 MB.", 413);
+    const contentType = request.headers.get("Content-Type") ?? "";
+    let imageType: string;
+    let imageBytes: Uint8Array;
+    if (contentType.includes("multipart/form-data")) {
+      let form: FormData;
+      try { form = await request.formData(); } catch { return fail("Nie udało się odczytać przesłanego pliku.", 400); }
+      const file = form.get("file");
+      if (!(file instanceof File)) return fail("W formularzu brakuje pliku.", 400);
+      imageType = file.type;
+      imageBytes = new Uint8Array(await file.arrayBuffer());
+    } else if (contentType.includes("application/json")) {
+      let body: { contentType?: unknown; dataBase64?: unknown };
+      try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
+      if (typeof body.contentType !== "string" || typeof body.dataBase64 !== "string") return fail("JSON musi zawierać contentType i dataBase64.", 400);
+      imageType = body.contentType;
+      const encoded = body.dataBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded) || encoded.length > Math.ceil(maxImageBytes / 3) * 4) return fail("Nieprawidłowe lub za duże dane obrazu.", 413);
+      try { imageBytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0)); } catch { return fail("Nie udało się odczytać danych obrazu.", 400); }
+    } else {
+      return fail("Prześlij obraz jako FormData albo JSON.", 415);
+    }
+    if (imageBytes.length === 0 || imageBytes.length > maxImageBytes) return fail("Plik musi mieć od 1 bajta do 2 MB.", 413);
+    if (!["image/webp", "image/jpeg", "image/png"].includes(imageType)) return fail("Dozwolone są obrazy WebP, JPEG i PNG.", 415);
+    const key = crypto.randomUUID();
+    let binary = "";
+    for (let offset = 0; offset < imageBytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...imageBytes.subarray(offset, offset + 0x8000));
+    }
+    await env.DB.prepare("INSERT INTO images (key, content_type, data_base64) VALUES (?, ?, ?)").bind(key, imageType, btoa(binary)).run();
     const apiPrefix = rawPath.startsWith("/travel/api/") ? "/travel/api" : "/api";
-    return json({ key, url: `${apiPrefix}/images/${key}` }, 201);
+    return json({ url: `${apiPrefix}/images/${key}` }, 201);
   }
 
   if (path === "/api/trips" && method === "GET") return allTrips(env);

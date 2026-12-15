@@ -378,6 +378,29 @@ h1 em, h2 em { color: var(--accent); font-style: normal; }
 .feed-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .feed-heading h1 { margin: 6px 0 0; font-size: clamp(32px, 4vw, 46px); line-height: 1; letter-spacing: -2px; font-weight: 700; }
 .trip-count { padding: 6px 10px; border-radius: 999px; color: var(--ink-secondary); background: var(--surface-secondary); font-size: 9px; font-variant-numeric: tabular-nums; }
+
+.detail-tabs { display: flex; width: min(1120px, calc(100% - 64px)); gap: 4px; padding: 4px; margin: 20px auto 0; border: 1px solid var(--hairline); border-radius: 14px; background: var(--surface-secondary); }
+.detail-tabs button, .admin-tabs button { min-height: 38px; flex: 1; padding: 0 12px; border: 0; border-radius: 10px; color: var(--ink-secondary); background: transparent; font-size: 10px; font-weight: 630; cursor: pointer; transition: background .2s, color .2s, box-shadow .2s; }
+.detail-tabs button.active, .admin-tabs button.active { color: var(--ink); background: var(--surface); box-shadow: 0 1px 5px rgba(0,0,0,.1); }
+.rail-discount-badge { display: inline-flex; align-items: center; min-height: 28px; padding: 0 10px; margin: 15px 0 4px; border-radius: 99px; color: #176f35; background: rgba(52,199,89,.12); font-size: 9px; font-weight: 680; }
+.gear-progress { height: 6px; overflow: hidden; margin: -2px 0 12px; border-radius: 99px; background: var(--surface-secondary); }
+.gear-progress span { height: 100%; display: block; border-radius: inherit; background: #34c759; transition: width .3s var(--ease); }
+.admin-tabs { display: flex; gap: 4px; padding: 4px; margin: 12px 0 8px; border-radius: 13px; background: var(--surface-secondary); }
+.admin-tabs button { min-width: 0; min-height: 39px; padding-inline: 8px; font-size: 9px; }
+.admin-toast { position: fixed; z-index: 1200; top: 78px; right: 24px; max-width: min(420px, calc(100vw - 32px)); padding: 13px 17px; border: 1px solid rgba(52,199,89,.2); border-radius: 13px; color: #176f35; background: var(--surface); box-shadow: var(--shadow); font-size: 11px; animation: reveal .25s var(--ease); }
+.button-secondary { border: 1px solid var(--hairline); color: var(--ink); background: var(--surface); }
+.stop-extra-fields { margin: 10px 0 0; }
+.admin-section > .map-frame { height: 300px; margin-top: 15px; }
+
+@media (max-width: 650px) {
+  .detail-tabs { width: calc(100% - 36px); margin-top: 13px; }
+  .detail-tabs button { min-height: 36px; padding-inline: 6px; font-size: 9px; }
+  .admin-header-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .admin-header-actions .button { min-height: 36px; font-size: 9px; }
+  .admin-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+  .admin-tabs button { min-height: 42px; font-size: 8px; }
+  .admin-toast { top: 66px; right: 12px; }
+}
 .trip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px; }
 .trip-card { border-radius: 22px; border-color: var(--hairline); box-shadow: 0 2px 8px rgba(20,25,30,.035); }
 .trip-card-image { height: 215px; }

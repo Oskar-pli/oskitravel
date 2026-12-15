@@ -10,6 +10,7 @@ import { seedTrip, seedTrips } from "./seed";
 import type { CrewComment, GearItem, RailDiscount, TrainLeg, Trip, TripStatus, VoteChoice } from "./types";
 import { detectTrainProvider } from "./trainProvider";
 import { MapView } from "./MapView";
+import { estimateTrip } from "./costs";
 import Admin from "./Admin";
 
 const filters = [
@@ -64,7 +65,7 @@ function App() {
       <Header dark={dark} toggle={toggle} filter={filter} setFilter={setFilter} />
       <Routes>
         <Route path="/" element={<Home filter={filter} />} />
-        <Route path="/wycieczka/:slug" element={<TripPage dark={dark} />} />
+        <Route path="/wycieczka/:slug" element={<TripPage />} />
         <Route path="/admin" element={<Admin />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
@@ -87,7 +88,7 @@ function Home({ filter }: { filter: string }) {
 
   const shownTrips = trips.filter((trip) => filter === "all" || trip.status === filter);
   const share = async (trip: Trip) => {
-    const text = `${trip.title}\n${trip.origin} → ${trip.destination}\n${trip.distanceKm.toLocaleString("pl-PL")} km · ${trip.elevationGainM.toLocaleString("pl-PL")} m ↑ · ${trip.days} dni · ok. ${money(estimate(trip, 4).perPerson)} / os.\n\n${window.location.origin}${appPath(`/wycieczka/${trip.slug}`)}`;
+    const text = `${trip.title}\n${trip.origin} → ${trip.destination}\n${trip.distanceKm.toLocaleString("pl-PL")} km · ${trip.elevationGainM.toLocaleString("pl-PL")} m ↑ · ${trip.days} dni · ok. ${money(estimateTrip(trip, 4).perPerson)} / os.\n\n${window.location.origin}${appPath(`/wycieczka/${trip.slug}`)}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(trip.id);
@@ -109,7 +110,7 @@ function Home({ filter }: { filter: string }) {
 }
 
 function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onShare: () => void }) {
-  const estimateValue = estimate(trip, 4).perPerson;
+  const estimateValue = estimateTrip(trip, 4).perPerson;
   return (
     <article className="trip-card">
       <Link to={`/wycieczka/${trip.slug}`} className="trip-card-image">
@@ -141,12 +142,13 @@ function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onSh
   );
 }
 
-function TripPage({ dark }: { dark: boolean }) {
+function TripPage() {
   const { slug = "" } = useParams();
   const [trip, setTrip] = useState<Trip | null>(slug === seedTrip.slug ? seedTrip : null);
   const [previewMode, setPreviewMode] = useState(false);
   const [pageError, setPageError] = useState("");
   const [lightbox, setLightbox] = useState<number | null>(null);
+  const [activeTab, setActiveTab] = useState<"plan" | "costs" | "gear">("plan");
   const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
@@ -186,18 +188,24 @@ function TripPage({ dark }: { dark: boolean }) {
           </div>
         </div>
       </section>
+      <nav className="detail-tabs page-wrap" aria-label="Sekcje wyprawy">
+        <button className={activeTab === "plan" ? "active" : ""} onClick={() => setActiveTab("plan")}>Plan i Mapa</button>
+        <button className={activeTab === "costs" ? "active" : ""} onClick={() => setActiveTab("costs")}>Koszty</button>
+        <button className={activeTab === "gear" ? "active" : ""} onClick={() => setActiveTab("gear")}>Ekwipunek</button>
+      </nav>
       <div className="page-wrap detail-layout">
         <div className="detail-main">
           {previewMode && <div className="preview-notice"><span>Podgląd lokalny</span> Komentarze i głosy wymagają połączenia z API.</div>}
+          {activeTab === "plan" && <>
           <section className="detail-section" id="trasa">
             <SectionHeading eyebrow="CAŁA TRASA, JEDNA MAPA" title="Trasa rowerowa" detail="Punkty trasy i noclegi na jednej mapie." />
             <KomootRouteCard trip={trip} />
-            <MapView stops={trip.details.stops} dark={dark} />
+            <MapView stops={trip.details.stops} />
             <div className="stop-list">
               {trip.details.stops.map((stop, index) => {
                 const google = `https://www.google.com/maps/search/?api=1&query=${stop.lat},${stop.lng}`;
                 const apple = `https://maps.apple.com/?ll=${stop.lat},${stop.lng}&q=${encodeURIComponent(stop.name)}`;
-                return <article className="stop-row" key={`${stop.name}-${index}`}><span className={`stop-number stop-${stop.kind}`}>{String(index + 1).padStart(2, "0")}</span><div className="stop-copy"><h3>{stop.name}</h3><p>{stop.description}</p></div><div className="stop-links"><a href={google} target="_blank" rel="noreferrer">Google Maps <ExternalLink size={12} /></a><a href={apple} target="_blank" rel="noreferrer">Apple Maps <ArrowUpRight size={12} /></a></div></article>;
+                return <article className="stop-row" key={`${stop.name}-${index}`}><span className={`stop-number stop-${stop.kind}`}>{String(index + 1).padStart(2, "0")}</span><div className="stop-copy"><h3>{stop.name}</h3><p>{stop.description}</p></div><div className="stop-links">{stop.url && <a href={stop.url} target="_blank" rel="noreferrer">Komoot <ExternalLink size={12} /></a>}<a href={google} target="_blank" rel="noreferrer">Google Maps <ExternalLink size={12} /></a><a href={apple} target="_blank" rel="noreferrer">Apple Maps <ArrowUpRight size={12} /></a></div></article>;
               })}
             </div>
           </section>
@@ -217,22 +225,21 @@ function TripPage({ dark }: { dark: boolean }) {
             </div>
           </section>
 
-          <section className="detail-section quote-section">
-            <SectionHeading eyebrow="POLICZMY TO RAZEM" title="Wycena wyjazdu" detail="Orientacyjnie, bez niespodzianek. Zmieniaj skład ekipy, a przeliczymy koszt na osobę." />
-            <QuoteCard trip={trip} />
-          </section>
-
           <section className="detail-section gallery-section">
             <SectionHeading eyebrow="ZDJĘCIA" title="Galeria" detail="Miejsca i odcinki na trasie." />
             <div className={`photo-grid photo-count-${Math.min(trip.details.gallery.length, 3)}`}>
               {trip.details.gallery.map((photo, index) => <button key={photo} className={`photo-tile photo-${index}`} onClick={() => setLightbox(index)}><img src={photo} alt={`Inspiracja do podróży ${index + 1}`} loading="lazy" /><span><ArrowUpRight size={16} /></span></button>)}
             </div>
           </section>
-
-          <CrewZone trip={trip} />
+          </>}
+          {activeTab === "costs" && <section className="detail-section quote-section">
+            <SectionHeading eyebrow="POLICZMY TO RAZEM" title="Wycena wyjazdu" detail="Zniżka obejmuje wyłącznie bilety pasażerskie na pociąg." />
+            <QuoteCard trip={trip} />
+          </section>}
+          {activeTab === "gear" && <CrewZone trip={trip} gearOnly />}
         </div>
         <aside className="detail-aside">
-          <div className="aside-sticky-card"><span className="eyebrow">PODSUMOWANIE</span><h3>{trip.origin}<br />→ {trip.destination}</h3><div className="aside-route">{trip.details.route.map((place, i) => <span key={`${place}-${i}`}><i className={i === 0 || i === trip.details.route.length - 1 ? "route-dot route-dot-blue" : "route-dot"} />{place}</span>)}</div><div className="aside-total"><span>szacunek / osoba</span><strong>{money(estimate(trip, 4).perPerson)}</strong></div><a href="#ekipa" className="button button-primary button-full">Strefa ekipy <ArrowRight size={15} /></a></div>
+          <div className="aside-sticky-card"><span className="eyebrow">PODSUMOWANIE</span><h3>{trip.origin}<br />→ {trip.destination}</h3><div className="aside-route">{trip.details.route.map((place, i) => <span key={`${place}-${i}`}><i className={i === 0 || i === trip.details.route.length - 1 ? "route-dot route-dot-blue" : "route-dot"} />{place}</span>)}</div><div className="aside-total"><span>szacunek / osoba</span><strong>{money(estimateTrip(trip, 4).perPerson)}</strong></div><button type="button" className="button button-primary button-full" onClick={() => setActiveTab("gear")}>Ekwipunek <ArrowRight size={15} /></button></div>
         </aside>
       </div>
       {lightbox !== null && <div className="lightbox" role="dialog" aria-modal="true" aria-label="Galeria zdjęć" onClick={() => setLightbox(null)}><button className="lightbox-close icon-button" onClick={() => setLightbox(null)} aria-label="Zamknij"><X /></button><button className="lightbox-arrow lightbox-prev icon-button" aria-label="Poprzednie zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox - 1 + trip.details.gallery.length) % trip.details.gallery.length); }}><ChevronLeft /></button><img src={trip.details.gallery[lightbox]} alt={`Zdjęcie ${lightbox + 1}`} onClick={(event) => event.stopPropagation()} onTouchStart={(event) => { touchStartX.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { const endX = event.changedTouches[0]?.clientX; if (touchStartX.current !== null && endX !== undefined && Math.abs(endX - touchStartX.current) > 48) setLightbox((lightbox + (endX < touchStartX.current ? 1 : -1) + trip.details.gallery.length) % trip.details.gallery.length); touchStartX.current = null; }} /><button className="lightbox-arrow lightbox-next icon-button" aria-label="Następne zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox + 1) % trip.details.gallery.length); }}><ChevronRight /></button><span className="lightbox-count">{lightbox + 1} / {trip.details.gallery.length}</span></div>}
@@ -275,20 +282,6 @@ function discountRate(discount: RailDiscount, customPercent: number) {
   return 0;
 }
 
-function estimate(trip: Trip, crew: number, railDiscountPercent = 0) {
-  const quote = trip.quote;
-  const fuel = trip.distanceKm * quote.consumption / 100 * quote.fuelPrice;
-  const stays = quote.stayPerNight * Math.max(trip.days - 1, 1);
-  const perPersonFood = quote.foodPerPersonDay * trip.days + quote.activitiesPerPerson;
-  const passengerTrains = trip.trainLegs.reduce((sum, leg) => sum + leg.regularTicketPrice * (1 - railDiscountPercent / 100), 0) * crew;
-  const bikeTrains = trip.trainLegs.reduce((sum, leg) => sum + leg.bikeTicketPrice, 0) * crew;
-  const shared = fuel + stays + quote.tolls;
-  const subtotal = shared + perPersonFood * crew;
-  const totalBeforeBuffer = subtotal + passengerTrains + bikeTrains;
-  const buffer = totalBeforeBuffer * quote.bufferPercent / 100;
-  return { fuel, stays, tolls: quote.tolls, passengerTrains, bikeTrains, food: perPersonFood * crew, buffer, total: totalBeforeBuffer + buffer, perPerson: (totalBeforeBuffer + buffer) / crew };
-}
-
 function QuoteCard({ trip }: { trip: Trip }) {
   const [crew, setCrew] = useState(4);
   const [discount, setDiscount] = useState<RailDiscount>("normalny");
@@ -296,25 +289,26 @@ function QuoteCard({ trip }: { trip: Trip }) {
   const [currency, setCurrency] = useState<"PLN" | "EUR">("PLN");
   const [copied, setCopied] = useState(false);
   const percent = discountRate(discount, customDiscount);
-  const calculated = useMemo(() => estimate(trip, crew, percent), [trip, crew, percent]);
+  const calculated = useMemo(() => estimateTrip(trip, crew, percent), [trip, crew, percent]);
   const conversion = currency === "EUR" ? 0.23 : 1;
   const value = (amount: number) => money(amount * conversion, currency);
   const copyQuote = async () => {
-    const text = `WYCENA: ${trip.title}\n${crew} osób · ${trip.days} dni · ${trip.distanceKm.toLocaleString("pl-PL")} km\nBilet kolejowy (po uldze ${percent}%): ${value(calculated.passengerTrains)}\nPrzewóz roweru (100%): ${value(calculated.bikeTrains)}\nNoclegi: ${value(calculated.stays)}\nPozostałe koszty: ${value(calculated.fuel + calculated.tolls + calculated.food)}\nRezerwa ${trip.quote.bufferPercent}%: ${value(calculated.buffer)}\nRazem: ${value(calculated.total)}\nNa osobę: ${value(calculated.perPerson)}`;
+    const text = `WYCENA: ${trip.title}\n${crew} osób · ${trip.days} dni · ${trip.distanceKm.toLocaleString("pl-PL")} km\nPociąg przed zniżką: ${value(calculated.originalTrain)}\nPociąg po zniżce ${percent}%: ${value(calculated.discountedTrain)}\nPozostałe koszty bez zniżki: ${value(calculated.total - calculated.discountedTrain - calculated.buffer)}\nRezerwa ${trip.quote.bufferPercent}%: ${value(calculated.buffer)}\nRazem: ${value(calculated.total)}\nNa osobę: ${value(calculated.perPerson)}`;
     try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1800); }
     catch { setCopied(false); }
   };
   const rows = [
-    { title: "Bilet kolejowy (po uldze)", note: `${trip.trainLegs.length} przejazdy · ulga ${percent}%`, amount: calculated.passengerTrains, icon: "↗" },
-    { title: "Przewóz roweru (100%)", note: "Bilet rowerowy bez ulgi", amount: calculated.bikeTrains, icon: "🚲" },
+    { title: `Bilety kolejowe: ${value(calculated.originalTrain)} → ${value(calculated.discountedTrain)}`, note: `Cena po zniżce ${percent}%`, amount: calculated.discountedTrain, icon: "↗" },
+    { title: "Przewóz roweru", note: "Bez zniżki", amount: calculated.bikeTickets, icon: "🚲" },
     { title: "Dojazd", note: "Lokalny transport i przejazdy na trasie", amount: calculated.fuel, icon: "↗" },
     { title: "Noclegi", note: `${Math.max(trip.days - 1, 1)} nocy · camping i nocleg tranzytowy`, amount: calculated.stays, icon: "⌂" },
-    { title: "Promy i lokalny transport", note: "Przeprawy i dojazdy na trasie", amount: calculated.tolls, icon: "⌁" },
-    { title: "Jedzenie i atrakcje", note: `${crew} osób · ${trip.days} dni`, amount: calculated.food, icon: "✳" },
+    { title: "Promy i lokalny transport", note: "Bez zniżki", amount: calculated.ferries, icon: "⌁" },
+    { title: "Jedzenie i atrakcje", note: `${crew} osób · ${trip.days} dni`, amount: calculated.food + calculated.other, icon: "✳" },
     { title: `Zapas ${trip.quote.bufferPercent}%`, note: "Na małe niespodzianki po drodze", amount: calculated.buffer, icon: "＋" },
   ];
   return <div className="quote-card">
     <div className="quote-top"><div><span className="eyebrow">WYCENA WYJAZDU</span><div className="currency-toggle"><button className={currency === "PLN" ? "active" : ""} onClick={() => setCurrency("PLN")}>PLN</button><button className={currency === "EUR" ? "active" : ""} onClick={() => setCurrency("EUR")}>EUR</button></div></div><div className="quote-total"><span>ORIENTACYJNIE / OS.</span><strong>{value(calculated.perPerson)}<small>+</small></strong></div></div>
+    <span className="rail-discount-badge">Zniżka tylko na pociąg</span>
     <div className="discount-control"><label htmlFor="rail-discount">Ulga na bilet</label><select id="rail-discount" value={discount} onChange={(event) => setDiscount(event.target.value as RailDiscount)}><option value="normalny">Normalny (0%)</option><option value="szkolna">Ulga szkolna (37%)</option><option value="studencka">Ulga studencka (51%)</option><option value="custom">Własna ulga (%)</option></select>{discount === "custom" && <input aria-label="Własna ulga procentowa" type="number" min="0" max="100" value={customDiscount} onChange={(event) => setCustomDiscount(Number(event.target.value))} />}</div>
     <div className="crew-slider"><div className="slider-title"><span><Users size={15} /> Wielkość ekipy</span><strong>{crew} {crew === 1 ? "osoba" : "osoby"}</strong></div><input aria-label="Liczba uczestników" type="range" min="2" max="8" value={crew} onChange={(event) => setCrew(Number(event.target.value))} /><div className="slider-scale"><span>2 osoby</span><span>8 osób</span></div></div>
     <div className="quote-rows">{rows.map((row) => <div className="quote-row" key={row.title}><span className="quote-icon">{row.icon}</span><span className="quote-row-name"><strong>{row.title}</strong><small>{row.note}</small></span><strong className="quote-row-amount">{value(row.amount)}</strong></div>)}</div>
@@ -323,7 +317,7 @@ function QuoteCard({ trip }: { trip: Trip }) {
   </div>;
 }
 
-function CrewZone({ trip }: { trip: Trip }) {
+function CrewZone({ trip, gearOnly = false }: { trip: Trip; gearOnly?: boolean }) {
   const [nickname, setNickname] = useState(() => localStorage.getItem("na-szlaku-nickname") ?? "");
   const [inputName, setInputName] = useState(nickname);
   const [choice, setChoice] = useState<VoteChoice | null>(null);
@@ -419,6 +413,23 @@ function CrewZone({ trip }: { trip: Trip }) {
       setMessage("");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się dodać komentarza."); }
   };
+
+  if (gearOnly) return <section className="detail-section crew-zone" id="ekipa">
+    <div className="crew-zone-heading"><div><span className="eyebrow">WSPÓLNA LISTA</span><h2>Ekwipunek<span className="brand-period">.</span></h2><p>Przypisz sobie rzeczy i oznacz je jako spakowane.</p></div></div>
+    <div className="nickname-row"><label htmlFor="nickname">Twoje imię lub ksywka</label><div><input id="nickname" value={inputName} onChange={(event) => setInputName(event.target.value)} placeholder="np. Oskar" maxLength={40} /><button className="button button-dark" onClick={saveName}>{nickname ? "Zapisano" : "Dołącz"} <ArrowRight size={14} /></button></div></div>
+    <div className="gear-list">
+      <div className="comments-head"><div><span className="eyebrow">WSPÓLNY EKWIPUNEK</span><h3>Co zabieramy?</h3></div><span className="comment-count">{gear.filter((item) => item.isPacked).length}/{gear.length} spakowane</span></div>
+      <div className="gear-progress"><span style={{ width: `${gear.length ? gear.filter((item) => item.isPacked).length / gear.length * 100 : 0}%` }} /></div>
+      <form className="gear-add-form" onSubmit={(event) => void addGearItem(event)}><input aria-label="Dodaj rzecz do listy" value={gearDraft} onChange={(event) => setGearDraft(event.target.value)} placeholder="Dodaj rzecz do listy..." maxLength={120} /><button type="submit" className="text-button" disabled={!gearDraft.trim()}><Plus size={14} /> Dodaj</button></form>
+      {gear.length === 0 ? <p className="empty-inline">Lista jest pusta — dodaj pierwszy wspólny element.</p> : gear.map((item) => <div className={`gear-item ${item.isPacked ? "is-packed" : ""}`} key={item.id}>
+        <span className="gear-check">{item.isPacked ? <Check size={15} /> : <Bike size={15} />}</span>
+        <strong>{item.name}</strong>
+        {item.claimedBy ? <span className="gear-claim">{item.claimedBy}</span> : <button className="gear-action" onClick={() => void claimItem(item)}>Biorę to</button>}
+        {item.claimedBy === nickname && <button className="gear-pack-button" onClick={() => void packItem(item)}>{item.isPacked ? "Spakowane" : "Oznacz jako spakowane"}</button>}
+      </div>)}
+    </div>
+    {message && <p className="form-message" role="status">{message}</p>}
+  </section>;
 
   return <section className="detail-section crew-zone" id="ekipa">
     <div className="crew-zone-heading"><div><span className="eyebrow">NASZA MAŁA STREFA</span><h2>Strefa ekipy<span className="brand-period">.</span></h2><p>Bez kont i haseł. Wystarczy ksywka — resztę ogarniemy razem.</p></div><div className="crew-avatar-stack"><i>O</i><i>M</i><i>K</i><i>+4</i></div></div>

@@ -4,6 +4,14 @@ export type VoteChoice = "jadę" | "może" | "odpada";
 export type SurfaceType = "Asfalt" | "Szuter" | "Mix";
 export type RailLegKind = "outbound" | "return" | "transfer";
 export type RailDiscount = "normalny" | "szkolna" | "studencka" | "custom";
+export type ExpenseCategory = "train" | "ferry" | "stay" | "food" | "other";
+
+export interface ExpenseItem {
+  name: string;
+  category: ExpenseCategory;
+  amount: number;
+  perPerson: boolean;
+}
 
 export interface Quote {
   consumption: number;
@@ -13,6 +21,7 @@ export interface Quote {
   foodPerPersonDay: number;
   activitiesPerPerson: number;
   bufferPercent: number;
+  expenses?: ExpenseItem[];
 }
 
 export interface Stop {

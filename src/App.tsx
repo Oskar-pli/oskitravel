@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, BadgeCheck, Bike, CalendarDays, Check,
+  ArrowDownRight, ArrowRight, ArrowUpRight, BadgeCheck, Bike, CalendarDays, Check,
   ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Compass, Copy,
   ExternalLink, Fuel, Lightbulb, LockKeyhole, MapPin, Moon, Plus, Share2, Ship, Sparkles,
   Sun, Tent, ThumbsDown, ThumbsUp, TrainFront, Utensils, Users, X,
@@ -106,7 +106,7 @@ function Home({ filter }: { filter: string }) {
         <div className="feed-heading"><div><span className="eyebrow">ROWEREM · POCIĄGIEM</span><h1>Wyprawy</h1></div><span className="trip-count">{trips.length} {trips.length === 1 ? "plan" : "plany"}</span></div>
         {previewMode && <div className="preview-notice" role="status"><span>Podgląd lokalny</span> API niedostępne — pokazujemy zapisany plan. {loadError}</div>}
         {!previewMode && loadError && <div className="inline-notice" role="status">{loadError}</div>}
-        {shownTrips.length === 0 ? <div className="empty-state"><Compass size={26} /><h3>Brak wyjazdów</h3><p>W tej kategorii nie ma jeszcze planów.</p></div> : <div className="trip-grid">{shownTrips.map((trip) => <TripCard key={trip.id} trip={trip} copied={copied === trip.id} onShare={() => void share(trip)} />)}</div>}
+        {shownTrips.length === 0 ? <div className="empty-state"><Compass size={26} /><h3>Brak wyjazdów</h3><p>W tej kategorii nie ma jeszcze planów.</p></div> : <div className="editorial-grid">{shownTrips.map((trip) => <TripCard key={trip.id} trip={trip} copied={copied === trip.id} onShare={() => void share(trip)} />)}</div>}
       </section>
     </main>
   );
@@ -116,27 +116,25 @@ function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onSh
   const estimateValue = estimateTrip(trip, 4).perPerson;
   const StatusIcon = statusIcons[trip.status];
   return (
-    <article className="trip-card">
-      <Link to={`/wycieczka/${trip.slug}`} className="trip-card-image">
+    <article className="editorial-card">
+      <Link to={`/wycieczka/${trip.slug}`} className="trip-cover">
         <img src={trip.coverUrl} alt={trip.title} loading="lazy" />
-        <div className="photo-topline"><span className={`status-badge status-${trip.status}`}><StatusIcon size={13} />{statusNames[trip.status]}</span><span>ROWEREM · POCIĄGIEM</span></div>
-        <div className="ticket-route">
-          <span><small>START</small><strong>{trip.origin || trip.details.route[0]}</strong></span>
-          <ArrowRight size={18} />
-          <span><small>CEL</small><strong>{trip.destination || trip.details.route.at(-1)}</strong></span>
-        </div>
+        <span className={`trip-status status-${trip.status}`}><StatusIcon size={13} />{statusNames[trip.status]}</span>
       </Link>
-      <div className="trip-card-content">
-        <div className="ticket-title-line"><Link to={`/wycieczka/${trip.slug}`}><h2>{trip.title}</h2></Link><span className="ticket-date">{trip.startDate ? new Date(`${trip.startDate}T12:00:00`).toLocaleDateString("pl-PL", { day: "numeric", month: "short" }) : "TERMIN DO USTALENIA"}</span></div>
-        <p className="trip-summary">{trip.summary}</p>
-        <div className="route-progress" aria-label="Pociąg, prom i trasa rowerowa"><TrainFront size={15} /><span /><Bike size={17} /><span /><MapPin size={14} /></div>
-        <div className="telemetry-row">
-          <span><strong>{trip.distanceKm.toLocaleString("pl-PL")}</strong> km</span>
-          <span><strong>{trip.elevationGainM.toLocaleString("pl-PL")}</strong> m ↑</span>
-          <span><strong>{trip.days}</strong> dni</span>
-          <span><strong>~{money(estimateValue).replace(/\s/g, "\u00a0")}</strong>/os.</span>
+      <div className="editorial-card-body">
+        <div className="trip-card-heading">
+          <div className="trip-route-title"><span>{trip.origin || trip.details.route[0]}</span><ArrowRight size={17} /><span>{trip.destination || trip.details.route.at(-1)}</span></div>
+          <span className="trip-date">{trip.startDate ? new Date(`${trip.startDate}T12:00:00`).toLocaleDateString("pl-PL", { day: "numeric", month: "short" }) : "Termin do ustalenia"}</span>
         </div>
-        <div className="trip-card-bottom">
+        <Link to={`/wycieczka/${trip.slug}`} className="trip-title-link"><h2>{trip.title}</h2></Link>
+        <p className="trip-summary">{trip.summary}</p>
+        <div className="trip-telemetry">
+          <div><span>Dystans</span><strong>{trip.distanceKm.toLocaleString("pl-PL")} <small>km</small></strong></div>
+          <div><span>Przewyższenie</span><strong>{trip.elevationGainM.toLocaleString("pl-PL")} <small>m</small></strong></div>
+          <div><span>Czas</span><strong>{trip.days} <small>dni</small></strong></div>
+          <div><span>Szacunkowo / os.</span><strong>~{money(estimateValue)}</strong></div>
+        </div>
+        <div className="trip-action-row">
           <span className="surface-label">{trip.surfaceType} · {trip.voteCounts?.jadę ?? 0} jadą</span>
           <div className="trip-card-actions">
             <button className="share-button" onClick={onShare} aria-label="Udostępnij propozycję">{copied ? <Check size={15} /> : <Share2 size={15} />}<span>{copied ? "Skopiowano" : "Udostępnij"}</span></button>
@@ -217,21 +215,28 @@ function TripPage() {
     }
   };
 
+  const TripStatusIcon = statusIcons[trip.status];
+
   return (
     <main>
-      <section className="detail-hero">
-        <img src={trip.coverUrl} alt={trip.title} />
-        <div className="detail-hero-overlay" />
-        <div className="detail-hero-content page-wrap">
-          <Link to="/" className="back-link"><ArrowLeft size={15} /> Wszystkie wyjazdy</Link>
-          <div className="detail-title-lockup"><span className="eyebrow light-eyebrow">{trip.title.toUpperCase()} · {trip.surfaceType.toUpperCase()} · {statusNames[trip.status].toUpperCase()}</span><h1>{trip.origin} → {trip.destination}</h1><p>{trip.summary}</p><button className="summary-copy-button" type="button" onClick={() => void copySummary()}>{summaryCopied ? <Check size={14} /> : <Copy size={14} />}{summaryCopied ? "Skopiowano podsumowanie" : "Kopiuj podsumowanie"}</button>{summaryCopyError && <p className="summary-copy-error" role="status">{summaryCopyError}</p>}</div>
-          <div className="detail-glass">
-            <div><CalendarDays size={17} /><span><small>TERMIN</small><strong>{formatDates(trip)}</strong></span></div>
-            <div><MapPin size={17} /><span><small>DYSTANS</small><strong className="tabular">{trip.distanceKm.toLocaleString("pl-PL")} km</strong></span></div>
-            <div><ArrowDownRight size={17} /><span><small>PRZEWYŻSZENIE</small><strong className="tabular">{trip.elevationGainM.toLocaleString("pl-PL")} m ↑</strong></span></div>
-            <div><Clock3 size={17} /><span><small>CZAS</small><strong>{trip.days} dni</strong></span></div>
-            <div><TrainFront size={17} /><span><small>DOJAZD</small><strong>Pociąg + rower</strong></span></div>
+      <section className="detail-header page-wrap">
+        <nav className="breadcrumbs" aria-label="Ścieżka nawigacji"><Link to="/">Wyprawy</Link><ChevronRight size={14} /><span>{trip.title}</span></nav>
+        <div className="detail-intro">
+          <div className="detail-intro-copy">
+            <span className={`detail-status status-${trip.status}`}><TripStatusIcon size={14} />{statusNames[trip.status]}</span>
+            <h1>{trip.origin} <span>→</span> {trip.destination}</h1>
+            <p>{trip.summary}</p>
+            <button className="summary-copy-button" type="button" onClick={() => void copySummary()}>{summaryCopied ? <Check size={14} /> : <Copy size={14} />}{summaryCopied ? "Skopiowano podsumowanie" : "Kopiuj podsumowanie"}</button>
+            {summaryCopyError && <p className="summary-copy-error" role="status">{summaryCopyError}</p>}
           </div>
+          <img className="detail-cover-thumb" src={trip.coverUrl} alt={trip.title} />
+        </div>
+        <div className="detail-metrics">
+          <div className="metric-tile"><CalendarDays size={17} /><span><small>TERMIN</small><strong>{formatDates(trip)}</strong></span></div>
+          <div className="metric-tile"><MapPin size={17} /><span><small>DYSTANS</small><strong className="tabular">{trip.distanceKm.toLocaleString("pl-PL")} km</strong></span></div>
+          <div className="metric-tile"><ArrowDownRight size={17} /><span><small>PRZEWYŻSZENIE</small><strong className="tabular">{trip.elevationGainM.toLocaleString("pl-PL")} m ↑</strong></span></div>
+          <div className="metric-tile"><Clock3 size={17} /><span><small>CZAS TRASY</small><strong>{trip.days} dni</strong></span></div>
+          <div className="metric-tile"><TrainFront size={17} /><span><small>DOJAZD</small><strong>Pociąg + rower</strong></span></div>
         </div>
       </section>
       <nav className="detail-tabs page-wrap" aria-label="Sekcje wyprawy">

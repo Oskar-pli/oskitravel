@@ -353,14 +353,14 @@ export default function Admin() {
   if (authenticated === null) return <main className="login-screen"><div className="loading-mark"><Compass size={27} /> Sprawdzamy dostęp...</div></main>;
   if (!authenticated) return <main className="login-screen"><form className="login-card" onSubmit={(event) => void login(event)}><span className="login-mark"><Compass size={25} /></span><span className="eyebrow">PANEL ADMINISTRACYJNY</span><h1>Wprowadź PIN</h1><p>PIN jest weryfikowany po stronie serwera.</p>{error && <div className="admin-error" role="alert">{error}</div>}<input autoFocus className="login-input" type="password" inputMode="numeric" autoComplete="current-password" maxLength={64} value={pin} onChange={(event) => setPin(event.target.value)} placeholder="••••" aria-label="PIN administratora" /><button className="button button-primary" type="submit">Odblokuj panel <ArrowRight size={15} /></button><Link to="/" className="back-link"><ArrowLeft size={13} /> Wróć do wypraw</Link></form></main>;
 
-  return <main className="page-wrap admin-page">
-    <div className="admin-header">
-      <div>
+  return <main className="page-wrap admin-workspace">
+    <div className="admin-toolbar">
+      <div className="admin-toolbar-copy">
         <span className="eyebrow">PANEL ADMINISTRACYJNY</span>
         <h1>{trip.title || "Nowa wyprawa"}</h1>
         <p>Edytuj w 5 prostych krokach i kliknij „Zapisz plan”.</p>
       </div>
-      <div className="admin-header-actions">
+      <div className="admin-toolbar-actions">
         <button className="button button-primary" type="button" disabled={saving || uploading} onClick={() => void save()}>
           <Save size={15} /> {saving ? "Zapisywanie…" : "Zapisz plan"}
         </button>
@@ -372,8 +372,8 @@ export default function Admin() {
       </div>
     </div>
 
-    <div className="admin-layout">
-      <form className="admin-form" onSubmit={(event) => void save(event)}>
+    <div className="admin-split">
+      <form className="admin-editor-pane" onSubmit={(event) => void save(event)}>
         <nav className="admin-tabs" aria-label="Sekcje edycji">
           <button type="button" aria-pressed={adminTab === "route"} className={adminTab === "route" ? "active" : ""} onClick={() => setAdminTab("route")}>1. Trasa i Dni</button>
           <button type="button" aria-pressed={adminTab === "map"} className={adminTab === "map" ? "active" : ""} onClick={() => setAdminTab("map")}>2. Mapa</button>
@@ -588,19 +588,25 @@ export default function Admin() {
         </>}
       </form>
 
-      <aside className="admin-preview">
-        <img className="admin-preview-image" src={trip.coverUrl || "https://images.unsplash.com/photo-1507035895480-2b3156c31fc8?auto=format&fit=crop&w=800&q=75"} alt="Podgląd okładki" />
-        <span className="eyebrow">WYPRAWA ROWEROWA · PODGLĄD</span>
-        <h3>{trip.title || "Nazwa wyprawy"}</h3>
-        <p>{trip.summary || "Podsumowanie planu wyprawy."}</p>
-        <div className="admin-preview-stats">
-          <span><MapPin size={12} /> {trip.distanceKm.toLocaleString("pl-PL")} km</span>
-          <span><Compass size={12} /> {trip.days} dni</span>
-          <span>{formatPln(previewEstimate.perPerson)} / os.</span>
+      <aside className="admin-preview-pane">
+        <div className="admin-preview-card">
+          <img className="admin-preview-image" src={trip.coverUrl || "https://images.unsplash.com/photo-1507035895480-2b3156c31fc8?auto=format&fit=crop&w=800&q=75"} alt="Podgląd okładki" />
+          <div className="admin-preview-copy">
+            <span className="eyebrow">WYPRAWA ROWEROWA · PODGLĄD</span>
+            <h2>{trip.title || "Nazwa wyprawy"}</h2>
+            <p>{trip.summary || "Podsumowanie planu wyprawy."}</p>
+            <div className="admin-preview-stats">
+              <span><MapPin size={13} /> {trip.distanceKm.toLocaleString("pl-PL")} km</span>
+              <span><Compass size={13} /> {trip.days} dni</span>
+              <span>{formatPln(previewEstimate.perPerson)} / os.</span>
+            </div>
+            {!isNew && <button className="admin-delete-button" type="button" disabled={deleting} onClick={() => void deleteTrip()}><Trash2 size={14} /> {deleting ? "Usuwanie…" : "Usuń ten plan"}</button>}
+          </div>
         </div>
-        {!isNew && <button className="admin-delete-button" type="button" disabled={deleting} onClick={() => void deleteTrip()}><Trash2 size={14} /> {deleting ? "Usuwanie…" : "Usuń ten plan"}</button>}
-        <div className="admin-section-title admin-saved-heading"><strong>Zapisane plany</strong><small>{trips.length}</small></div>
-        {trips.map((saved) => <button key={saved.id} className="admin-saved-trip" type="button" onClick={() => loadTrip(saved)}><span><strong>{saved.title}</strong><small>{saved.details.route.slice(0, 3).join(" → ") || `${saved.origin} → ${saved.destination}`}</small></span><ArrowRight size={14} /></button>)}
+        <div className="admin-saved-trips">
+          <div className="admin-section-title"><strong>Zapisane plany</strong><small>{trips.length}</small></div>
+          {trips.map((saved) => <button key={saved.id} className="admin-saved-trip" type="button" onClick={() => loadTrip(saved)}><span><strong>{saved.title}</strong><small>{saved.details.route.slice(0, 3).join(" → ") || `${saved.origin} → ${saved.destination}`}</small></span><ArrowRight size={14} /></button>)}
+        </div>
       </aside>
     </div>
   </main>;

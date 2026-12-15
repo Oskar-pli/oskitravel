@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
 import markerIcon from "leaflet/dist/images/marker-icon.png";
@@ -13,14 +13,23 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 });
 
+function isValidCoord(stop: Stop): boolean {
+  return Number.isFinite(stop.lat)
+    && Number.isFinite(stop.lng)
+    && (Math.abs(stop.lat) > 0.001 || Math.abs(stop.lng) > 0.001);
+}
+
 function FitRoute({ stops }: { stops: Stop[] }) {
   const map = useMap();
   useEffect(() => {
+    const valid = stops.filter(isValidCoord);
     const fit = () => {
       map.invalidateSize();
-      if (stops.length > 1) {
-        const bounds = L.latLngBounds(stops.map(({ lat, lng }) => [lat, lng]));
-        map.fitBounds(bounds, { padding: [32, 32] });
+      if (valid.length > 1) {
+        const bounds = L.latLngBounds(valid.map(({ lat, lng }) => [lat, lng]));
+        map.fitBounds(bounds, { padding: [36, 36] });
+      } else if (valid.length === 1) {
+        map.setView([valid[0].lat, valid[0].lng], 11);
       }
     };
     fit();
@@ -33,26 +42,60 @@ function FitRoute({ stops }: { stops: Stop[] }) {
   return null;
 }
 
-export function MapView({ stops }: { stops: Stop[] }) {
-  const icon = useMemo(() => (index: number, kind: Stop["kind"]) => L.divIcon({
-    className: "map-pin-wrap",
-    html: `<span class="map-pin map-pin-${kind}">${index + 1}</span>`,
-    iconSize: [34, 34],
-    iconAnchor: [17, 17],
-  }), []);
-  const center: [number, number] = stops.length ? [stops[0].lat, stops[0].lng] : [46.5, 11.5];
+function MapClickHandler({ onMapClick }: { onMapClick?: (lat: number, lng: number) => void }) {
+  useMapEvents({
+    click(event) {
+      if (onMapClick) {
+        onMapClick(Number(event.latlng.lat.toFixed(5)), Number(event.latlng.lng.toFixed(5)));
+      }
+    },
+  });
+  return null;
+}
+
+export function MapView({
+  stops,
+  onMapClick,
+}: {
+  stops: Stop[];
+  onMapClick?: (lat: number, lng: number) => void;
+}) {
+  const validStops = useMemo(() => stops.filter(isValidCoord), [stops]);
+  const icon = useMemo(
+    () => (index: number, kind: Stop["kind"]) =>
+      L.divIcon({
+        className: "map-pin-wrap",
+        html: `<span class="map-pin map-pin-${kind}">${index + 1}</span>`,
+        iconSize: [32, 32],
+        iconAnchor: [16, 16],
+      }),
+    [],
+  );
+
+  const center: [number, number] = validStops.length
+    ? [validStops[0].lat, validStops[0].lng]
+    : [53.4285, 14.5528];
+
   return (
-    <div className="map-frame">
-      <MapContainer center={center} zoom={6} scrollWheelZoom={false} className="route-map">
+    <div className="map-frame" style={{ height: 380, width: "100%", borderRadius: 18, overflow: "hidden", position: "relative" }}>
+      <MapContainer center={center} zoom={validStops.length ? 9 : 6} scrollWheelZoom={false} className="route-map" style={{ height: "100%", width: "100%" }}>
         <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
+          attribution='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>'
           url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
         />
-        <FitRoute stops={stops} />
-        <Polyline positions={stops.map((stop) => [stop.lat, stop.lng])} pathOptions={{ color: "#0071E3", weight: 4, opacity: 0.82 }} />
-        {stops.map((stop, index) => (
-          <Marker key={`${stop.name}-${index}`} position={[stop.lat, stop.lng]} icon={icon(index, stop.kind)}>
-            <Tooltip direction="top" offset={[0, -14]}>{stop.name}</Tooltip>
+        <FitRoute stops={validStops} />
+        {onMapClick && <MapClickHandler onMapClick={onMapClick} />}
+        {validStops.length > 1 && (
+          <Polyline
+            positions={validStops.map((stop) => [stop.lat, stop.lng])}
+            pathOptions={{ color: "#0071E3", weight: 4, opacity: 0.85 }}
+          />
+        )}
+        {validStops.map((stop, index) => (
+          <Marker key={`${stop.name}-${index}-${stop.lat}`} position={[stop.lat, stop.lng]} icon={icon(index, stop.kind)}>
+            <Tooltip direction="top" offset={[0, -14]}>
+              {stop.name || `Punkt ${index + 1}`}
+            </Tooltip>
           </Marker>
         ))}
       </MapContainer>

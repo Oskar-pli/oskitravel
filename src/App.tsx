@@ -10,8 +10,9 @@ import { seedTrip, seedTrips } from "./seed";
 import type { CrewComment, GearItem, RailDiscount, TrainLeg, Trip, TripStatus, VoteChoice } from "./types";
 import { detectTrainProvider } from "./trainProvider";
 import { MapView } from "./MapView";
-import { estimateTrip } from "./costs";
+import { discountPercentFor, estimateTrip } from "./costs";
 import Admin from "./Admin";
+import "./polish.css";
 
 const filters = [
   { label: "Wszystkie", value: "all" },
@@ -135,7 +136,10 @@ function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onSh
         <div className="ticket-perforation"><span /></div>
         <div className="trip-card-bottom">
           <span className="surface-label">{trip.surfaceType} · {trip.voteCounts?.jadę ?? 0} jadą</span>
-          <button className="share-button" onClick={onShare} aria-label="Udostępnij propozycję">{copied ? <Check size={15} /> : <Share2 size={15} />}<span>{copied ? "Skopiowano" : "Udostępnij"}</span></button>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button className="share-button" onClick={onShare} aria-label="Udostępnij propozycję">{copied ? <Check size={15} /> : <Share2 size={15} />}<span>{copied ? "Skopiowano" : "Udostępnij"}</span></button>
+            <Link to={`/wycieczka/${trip.slug}`} className="button button-primary" style={{ padding: "8px 14px", fontSize: 13 }}>Otwórz <ArrowRight size={14} /></Link>
+          </div>
         </div>
       </div>
     </article>
@@ -148,7 +152,7 @@ function TripPage() {
   const [previewMode, setPreviewMode] = useState(false);
   const [pageError, setPageError] = useState("");
   const [lightbox, setLightbox] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState<"plan" | "costs" | "gear">("plan");
+  const [activeTab, setActiveTab] = useState<"plan" | "trains" | "costs" | "crew">("plan");
   const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
@@ -190,56 +194,67 @@ function TripPage() {
       </section>
       <nav className="detail-tabs page-wrap" aria-label="Sekcje wyprawy">
         <button className={activeTab === "plan" ? "active" : ""} onClick={() => setActiveTab("plan")}>Plan i Mapa</button>
-        <button className={activeTab === "costs" ? "active" : ""} onClick={() => setActiveTab("costs")}>Koszty</button>
-        <button className={activeTab === "gear" ? "active" : ""} onClick={() => setActiveTab("gear")}>Ekwipunek</button>
+        <button className={activeTab === "trains" ? "active" : ""} onClick={() => setActiveTab("trains")}>Pociągi ({trip.trainLegs.length})</button>
+        <button className={activeTab === "costs" ? "active" : ""} onClick={() => setActiveTab("costs")}>Koszty i Zniżka</button>
+        <button className={activeTab === "crew" ? "active" : ""} onClick={() => setActiveTab("crew")}>Ekipa i Ekwipunek</button>
       </nav>
       <div className="page-wrap detail-layout">
         <div className="detail-main">
           {previewMode && <div className="preview-notice"><span>Podgląd lokalny</span> Komentarze i głosy wymagają połączenia z API.</div>}
+
           {activeTab === "plan" && <>
-          <section className="detail-section" id="trasa">
-            <SectionHeading eyebrow="CAŁA TRASA, JEDNA MAPA" title="Trasa rowerowa" detail="Punkty trasy i noclegi na jednej mapie." />
-            <KomootRouteCard trip={trip} />
-            <MapView stops={trip.details.stops} />
-            <div className="stop-list">
-              {trip.details.stops.map((stop, index) => {
-                const google = `https://www.google.com/maps/search/?api=1&query=${stop.lat},${stop.lng}`;
-                const apple = `https://maps.apple.com/?ll=${stop.lat},${stop.lng}&q=${encodeURIComponent(stop.name)}`;
-                return <article className="stop-row" key={`${stop.name}-${index}`}><span className={`stop-number stop-${stop.kind}`}>{String(index + 1).padStart(2, "0")}</span><div className="stop-copy"><h3>{stop.name}</h3><p>{stop.description}</p></div><div className="stop-links">{stop.url && <a href={stop.url} target="_blank" rel="noreferrer">Komoot <ExternalLink size={12} /></a>}<a href={google} target="_blank" rel="noreferrer">Google Maps <ExternalLink size={12} /></a><a href={apple} target="_blank" rel="noreferrer">Apple Maps <ArrowUpRight size={12} /></a></div></article>;
-              })}
-            </div>
-          </section>
+            <section className="detail-section" id="trasa">
+              <SectionHeading eyebrow="CAŁA TRASA, JEDNA MAPA" title="Trasa rowerowa" detail="Punkty trasy i noclegi na jednej mapie." />
+              <KomootRouteCard trip={trip} />
+              <MapView stops={trip.details.stops} />
+              <div className="stop-list">
+                {trip.details.stops.map((stop, index) => {
+                  const google = `https://www.google.com/maps/search/?api=1&query=${stop.lat},${stop.lng}`;
+                  const apple = `https://maps.apple.com/?ll=${stop.lat},${stop.lng}&q=${encodeURIComponent(stop.name)}`;
+                  return <article className="stop-row" key={`${stop.name}-${index}`}><span className={`stop-number stop-${stop.kind}`}>{String(index + 1).padStart(2, "0")}</span><div className="stop-copy"><h3>{stop.name}</h3><p>{stop.description}</p></div><div className="stop-links">{stop.url && <a href={stop.url} target="_blank" rel="noreferrer">Komoot <ExternalLink size={12} /></a>}<a href={google} target="_blank" rel="noreferrer">Google Maps <ExternalLink size={12} /></a><a href={apple} target="_blank" rel="noreferrer">Apple Maps <ArrowUpRight size={12} /></a></div></article>;
+                })}
+              </div>
+            </section>
 
-          <section className="detail-section train-section">
-            <SectionHeading eyebrow="DOJAZD Z ROWEREM" title="Pociągi i ulgi" detail="Bilet rowerowy liczony jest osobno i pozostaje bez ulgi." />
-            <TrainPasses legs={trip.trainLegs} />
-          </section>
+            <section className="detail-section itinerary-section">
+              <SectionHeading eyebrow="PO DRODZE" title="Dzień po dniu" detail="Dystans, czas jazdy, nocleg i link do dziennej trasy." />
+              <div className="itinerary-list">
+                {trip.details.itinerary.map((day) => <details className="day-card" key={day.day} open={day.day === 1}>
+                  <summary><span className="day-index">DZIEŃ {String(day.day).padStart(2, "0")}</span><strong>{day.title}</strong><span className="day-distance"><MapPin size={13} /> {day.distanceKm} km</span><ChevronDown size={17} className="day-chevron" /></summary>
+                  <div className="day-content"><div className="day-stats"><span><Clock3 size={14} /> czas w trasie: {day.drive}</span><span><ArrowDownRight size={14} /> {day.distanceKm} km</span></div><p>{day.description}</p>{day.komootUrl && <a className="day-komoot-link" href={day.komootUrl} target="_blank" rel="noreferrer"><Bike size={15} /> Otwórz dzienny odcinek w Komoot <ExternalLink size={13} /></a>}<div className="stay-card"><span className="stay-icon"><MapPin size={17} /></span><div className="stay-copy"><span className="eyebrow">NOCLEG PO DRODZE</span><strong>{day.stay.name}</strong><div className="stay-tags">{day.stay.tags.map((tag) => <span key={tag}>{tag}</span>)}</div></div><div className="stay-price"><strong>{money(day.stay.price)}</strong><small>/ noc</small><a href={day.stay.url} target="_blank" rel="noreferrer">Zobacz miejsce <ArrowUpRight size={12} /></a></div></div></div>
+                </details>)}
+              </div>
+            </section>
 
-          <section className="detail-section itinerary-section">
-            <SectionHeading eyebrow="PO DRODZE" title="Dzień po dniu" detail="Dystans, czas jazdy, nocleg i link do dziennej trasy." />
-            <div className="itinerary-list">
-              {trip.details.itinerary.map((day) => <details className="day-card" key={day.day} open={day.day === 1}>
-                <summary><span className="day-index">DZIEŃ {String(day.day).padStart(2, "0")}</span><strong>{day.title}</strong><span className="day-distance"><MapPin size={13} /> {day.distanceKm} km</span><ChevronDown size={17} className="day-chevron" /></summary>
-                <div className="day-content"><div className="day-stats"><span><Clock3 size={14} /> czas w trasie: {day.drive}</span><span><ArrowDownRight size={14} /> {day.distanceKm} km</span></div><p>{day.description}</p>{day.komootUrl && <a className="day-komoot-link" href={day.komootUrl} target="_blank" rel="noreferrer"><Bike size={15} /> Otwórz dzienny odcinek w Komoot <ExternalLink size={13} /></a>}<div className="stay-card"><span className="stay-icon"><MapPin size={17} /></span><div className="stay-copy"><span className="eyebrow">NOCLEG PO DRODZE</span><strong>{day.stay.name}</strong><div className="stay-tags">{day.stay.tags.map((tag) => <span key={tag}>{tag}</span>)}</div></div><div className="stay-price"><strong>{money(day.stay.price)}</strong><small>/ noc</small><a href={day.stay.url} target="_blank" rel="noreferrer">Zobacz miejsce <ArrowUpRight size={12} /></a></div></div></div>
-              </details>)}
-            </div>
-          </section>
-
-          <section className="detail-section gallery-section">
-            <SectionHeading eyebrow="ZDJĘCIA" title="Galeria" detail="Miejsca i odcinki na trasie." />
-            <div className={`photo-grid photo-count-${Math.min(trip.details.gallery.length, 3)}`}>
-              {trip.details.gallery.map((photo, index) => <button key={photo} className={`photo-tile photo-${index}`} onClick={() => setLightbox(index)}><img src={photo} alt={`Inspiracja do podróży ${index + 1}`} loading="lazy" /><span><ArrowUpRight size={16} /></span></button>)}
-            </div>
-          </section>
+            <section className="detail-section gallery-section">
+              <SectionHeading eyebrow="ZDJĘCIA" title="Galeria" detail="Kliknij zdjęcie, aby powiększyć." />
+              <div className={`photo-grid photo-count-${Math.min(trip.details.gallery.length, 3)}`}>
+                {trip.details.gallery.map((photo, index) => <button key={photo} className={`photo-tile photo-${index}`} onClick={() => setLightbox(index)}><img src={photo} alt={`Inspiracja do podróży ${index + 1}`} loading="lazy" /><span><ArrowUpRight size={16} /></span></button>)}
+              </div>
+            </section>
           </>}
+
+          {activeTab === "trains" && <section className="detail-section train-section">
+            <SectionHeading eyebrow="DOJAZD Z ROWEREM" title="Pociągi i bilety" detail="Zniżka pasażera obejmuje wyłącznie bilet osobowy — przewóz roweru jest w 100% ceny." />
+            <TrainPasses legs={trip.trainLegs} />
+          </section>}
+
           {activeTab === "costs" && <section className="detail-section quote-section">
             <SectionHeading eyebrow="POLICZMY TO RAZEM" title="Wycena wyjazdu" detail="Zniżka obejmuje wyłącznie bilety pasażerskie na pociąg." />
             <QuoteCard trip={trip} />
           </section>}
-          {activeTab === "gear" && <CrewZone trip={trip} gearOnly />}
+
+          {activeTab === "crew" && <CrewZone trip={trip} />}
         </div>
+
         <aside className="detail-aside">
-          <div className="aside-sticky-card"><span className="eyebrow">PODSUMOWANIE</span><h3>{trip.origin}<br />→ {trip.destination}</h3><div className="aside-route">{trip.details.route.map((place, i) => <span key={`${place}-${i}`}><i className={i === 0 || i === trip.details.route.length - 1 ? "route-dot route-dot-blue" : "route-dot"} />{place}</span>)}</div><div className="aside-total"><span>szacunek / osoba</span><strong>{money(estimateTrip(trip, 4).perPerson)}</strong></div><button type="button" className="button button-primary button-full" onClick={() => setActiveTab("gear")}>Ekwipunek <ArrowRight size={15} /></button></div>
+          <div className="aside-sticky-card">
+            <span className="eyebrow">PODSUMOWANIE</span>
+            <h3>{trip.origin}<br />→ {trip.destination}</h3>
+            <div className="aside-route">{trip.details.route.map((place, i) => <span key={`${place}-${i}`}><i className={i === 0 || i === trip.details.route.length - 1 ? "route-dot route-dot-blue" : "route-dot"} />{place}</span>)}</div>
+            <div className="aside-total"><span>szacunek (100% bez zniżek) / os.</span><strong>{money(estimateTrip(trip, 4, 0).perPerson)}</strong></div>
+            <button type="button" className="button button-primary button-full" onClick={() => setActiveTab("costs")}>Przelicz ze zniżką PKP <ArrowRight size={15} /></button>
+          </div>
         </aside>
       </div>
       {lightbox !== null && <div className="lightbox" role="dialog" aria-modal="true" aria-label="Galeria zdjęć" onClick={() => setLightbox(null)}><button className="lightbox-close icon-button" onClick={() => setLightbox(null)} aria-label="Zamknij"><X /></button><button className="lightbox-arrow lightbox-prev icon-button" aria-label="Poprzednie zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox - 1 + trip.details.gallery.length) % trip.details.gallery.length); }}><ChevronLeft /></button><img src={trip.details.gallery[lightbox]} alt={`Zdjęcie ${lightbox + 1}`} onClick={(event) => event.stopPropagation()} onTouchStart={(event) => { touchStartX.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { const endX = event.changedTouches[0]?.clientX; if (touchStartX.current !== null && endX !== undefined && Math.abs(endX - touchStartX.current) > 48) setLightbox((lightbox + (endX < touchStartX.current ? 1 : -1) + trip.details.gallery.length) % trip.details.gallery.length); touchStartX.current = null; }} /><button className="lightbox-arrow lightbox-next icon-button" aria-label="Następne zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox + 1) % trip.details.gallery.length); }}><ChevronRight /></button><span className="lightbox-count">{lightbox + 1} / {trip.details.gallery.length}</span></div>}
@@ -267,49 +282,86 @@ function TrainPasses({ legs }: { legs: TrainLeg[] }) {
       const provider = detectTrainProvider(leg.ticketUrl ?? leg.koleoUrl ?? "", leg.carrier);
       return <>
         <div className="train-pass-head"><span>{labels[leg.kind]}</span><span>{provider.label}</span></div>
-    <div className="train-pass-route"><div><small>ODJAZD · {leg.departureTime}</small><strong>{leg.fromStation}</strong></div><div className="train-pass-line"><TrainFront size={17} /><span /></div><div><small>PRZYJAZD · {leg.arrivalTime}</small><strong>{leg.toStation}</strong></div></div>
-    <div className="train-pass-foot"><span>Bilet {money(leg.regularTicketPrice)} <i /> Rower {money(leg.bikeTicketPrice)}</span>{provider.href && <a href={provider.href} target="_blank" rel="noreferrer">{provider.actionLabel} <ExternalLink size={12} /></a>}</div>
-    {leg.notes && <p>{leg.notes}</p>}
+        <div className="train-pass-route"><div><small>ODJAZD · {leg.departureTime}</small><strong>{leg.fromStation}</strong></div><div className="train-pass-line"><TrainFront size={17} /><span /></div><div><small>PRZYJAZD · {leg.arrivalTime}</small><strong>{leg.toStation}</strong></div></div>
+        <div className="train-pass-foot"><span>Bilet pasażera {money(leg.regularTicketPrice)} (podlega zniżce) <i /> Rower {money(leg.bikeTicketPrice)} (bez zniżki)</span>{provider.href && <a href={provider.href} target="_blank" rel="noreferrer">{provider.actionLabel} <ExternalLink size={12} /></a>}</div>
+        {leg.notes && <p>{leg.notes}</p>}
       </>;
     })()}
   </article>)}</div>;
 }
 
-function discountRate(discount: RailDiscount, customPercent: number) {
-  if (discount === "szkolna") return 37;
-  if (discount === "studencka") return 51;
-  if (discount === "custom") return Math.min(100, Math.max(0, customPercent));
-  return 0;
-}
-
 function QuoteCard({ trip }: { trip: Trip }) {
   const [crew, setCrew] = useState(4);
-  const [discount, setDiscount] = useState<RailDiscount>("normalny");
+  const [discount, setDiscount] = useState<RailDiscount>("szkolna");
   const [customDiscount, setCustomDiscount] = useState(0);
   const [currency, setCurrency] = useState<"PLN" | "EUR">("PLN");
   const [copied, setCopied] = useState(false);
-  const percent = discountRate(discount, customDiscount);
+
+  const percent = discountPercentFor(discount, customDiscount);
   const calculated = useMemo(() => estimateTrip(trip, crew, percent), [trip, crew, percent]);
   const conversion = currency === "EUR" ? 0.23 : 1;
   const value = (amount: number) => money(amount * conversion, currency);
+
   const copyQuote = async () => {
-    const text = `WYCENA: ${trip.title}\n${crew} osób · ${trip.days} dni · ${trip.distanceKm.toLocaleString("pl-PL")} km\nPociąg przed zniżką: ${value(calculated.originalTrain)}\nPociąg po zniżce ${percent}%: ${value(calculated.discountedTrain)}\nPozostałe koszty bez zniżki: ${value(calculated.total - calculated.discountedTrain - calculated.buffer)}\nRezerwa ${trip.quote.bufferPercent}%: ${value(calculated.buffer)}\nRazem: ${value(calculated.total)}\nNa osobę: ${value(calculated.perPerson)}`;
+    const text = `WYCENA: ${trip.title}\n${crew} osób · ${trip.days} dni · ${trip.distanceKm.toLocaleString("pl-PL")} km\nBilety kolejowe przed zniżką: ${value(calculated.originalTrain)}\nBilety kolejowe po zniżce -${percent}%: ${value(calculated.discountedTrain)}\nPozostałe koszty (100% ceny): ${value(calculated.total - calculated.discountedTrain - calculated.buffer)}\nRezerwa ${trip.quote.bufferPercent}%: ${value(calculated.buffer)}\nRazem: ${value(calculated.total)}\nNa osobę: ${value(calculated.perPerson)}`;
     try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1800); }
     catch { setCopied(false); }
   };
+
   const rows = [
-    { title: `Bilety kolejowe: ${value(calculated.originalTrain)} → ${value(calculated.discountedTrain)}`, note: `Cena po zniżce ${percent}%`, amount: calculated.discountedTrain, icon: "↗" },
-    { title: "Przewóz roweru", note: "Bez zniżki", amount: calculated.bikeTickets, icon: "🚲" },
-    { title: "Dojazd", note: "Lokalny transport i przejazdy na trasie", amount: calculated.fuel, icon: "↗" },
-    { title: "Noclegi", note: `${Math.max(trip.days - 1, 1)} nocy · camping i nocleg tranzytowy`, amount: calculated.stays, icon: "⌂" },
-    { title: "Promy i lokalny transport", note: "Bez zniżki", amount: calculated.ferries, icon: "⌁" },
-    { title: "Jedzenie i atrakcje", note: `${crew} osób · ${trip.days} dni`, amount: calculated.food + calculated.other, icon: "✳" },
-    { title: `Zapas ${trip.quote.bufferPercent}%`, note: "Na małe niespodzianki po drodze", amount: calculated.buffer, icon: "＋" },
+    {
+      title: percent > 0
+        ? `Bilety kolejowe (pasażerowie): ${value(calculated.originalTrain)} → ${value(calculated.discountedTrain)}`
+        : "Bilety kolejowe (pasażerowie)",
+      note: percent > 0 ? `Zastosowano zniżkę -${percent}% tylko na pociąg (oszczędzasz ${value(calculated.trainSavings)})` : "Cena 100% bez ulgi",
+      amount: calculated.discountedTrain,
+      icon: "🚆",
+    },
+    { title: "Przewóz roweru w pociągu", note: "100% ceny — ulga nie obejmuje roweru", amount: calculated.bikeTickets, icon: "🚲" },
+    ...(calculated.fuel > 0 ? [{ title: "Dojazd samochodem", note: "100% ceny — bez zniżki", amount: calculated.fuel, icon: "⛽" }] : []),
+    { title: "Noclegi", note: `${Math.max(trip.days - 1, 1)} nocy · 100% ceny (bez zniżki)`, amount: calculated.stays, icon: "⛺" },
+    { title: "Promy i lokalny transport", note: "100% ceny — bez zniżki", amount: calculated.ferries, icon: "⛴️" },
+    { title: "Jedzenie i atrakcje", note: `${crew} osób · ${trip.days} dni · 100% ceny`, amount: calculated.food + calculated.other, icon: "🍽️" },
+    { title: `Zapas ${trip.quote.bufferPercent}%`, note: "Na niespodzianki po drodze", amount: calculated.buffer, icon: "＋" },
   ];
+
   return <div className="quote-card">
-    <div className="quote-top"><div><span className="eyebrow">WYCENA WYJAZDU</span><div className="currency-toggle"><button className={currency === "PLN" ? "active" : ""} onClick={() => setCurrency("PLN")}>PLN</button><button className={currency === "EUR" ? "active" : ""} onClick={() => setCurrency("EUR")}>EUR</button></div></div><div className="quote-total"><span>ORIENTACYJNIE / OS.</span><strong>{value(calculated.perPerson)}<small>+</small></strong></div></div>
+    <div className="quote-top">
+      <div>
+        <span className="eyebrow">WYCENA WYJAZDU</span>
+        <div className="currency-toggle">
+          <button className={currency === "PLN" ? "active" : ""} onClick={() => setCurrency("PLN")}>PLN</button>
+          <button className={currency === "EUR" ? "active" : ""} onClick={() => setCurrency("EUR")}>EUR</button>
+        </div>
+      </div>
+      <div className="quote-total"><span>ORIENTACYJNIE / OS.</span><strong>{value(calculated.perPerson)}</strong></div>
+    </div>
+
     <span className="rail-discount-badge">Zniżka tylko na pociąg</span>
-    <div className="discount-control"><label htmlFor="rail-discount">Ulga na bilet</label><select id="rail-discount" value={discount} onChange={(event) => setDiscount(event.target.value as RailDiscount)}><option value="normalny">Normalny (0%)</option><option value="szkolna">Ulga szkolna (37%)</option><option value="studencka">Ulga studencka (51%)</option><option value="custom">Własna ulga (%)</option></select>{discount === "custom" && <input aria-label="Własna ulga procentowa" type="number" min="0" max="100" value={customDiscount} onChange={(event) => setCustomDiscount(Number(event.target.value))} />}</div>
+    <div className="discount-pills" style={{ marginTop: 10 }}>
+      {([
+        { id: "normalny", label: "Normalny (0%)" },
+        { id: "szkolna", label: "Szkolna (-37%)" },
+        { id: "studencka", label: "Studencka (-51%)" },
+        { id: "custom", label: "Własna %" },
+      ] as const).map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          className={`pill-btn ${discount === opt.id ? "active" : ""}`}
+          onClick={() => setDiscount(opt.id)}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+    {discount === "custom" && (
+      <div className="discount-control" style={{ marginTop: 10 }}>
+        <label htmlFor="rail-discount">Własna ulga na bilet kolejowy (%)</label>
+        <input id="rail-discount" aria-label="Własna ulga procentowa" type="number" min="0" max="100" value={customDiscount} onChange={(event) => setCustomDiscount(Number(event.target.value))} />
+      </div>
+    )}
+
     <div className="crew-slider"><div className="slider-title"><span><Users size={15} /> Wielkość ekipy</span><strong>{crew} {crew === 1 ? "osoba" : "osoby"}</strong></div><input aria-label="Liczba uczestników" type="range" min="2" max="8" value={crew} onChange={(event) => setCrew(Number(event.target.value))} /><div className="slider-scale"><span>2 osoby</span><span>8 osób</span></div></div>
     <div className="quote-rows">{rows.map((row) => <div className="quote-row" key={row.title}><span className="quote-icon">{row.icon}</span><span className="quote-row-name"><strong>{row.title}</strong><small>{row.note}</small></span><strong className="quote-row-amount">{value(row.amount)}</strong></div>)}</div>
     <div className="quote-grand-total"><span>Łącznie dla ekipy <small>{crew} osób</small></span><strong>{value(calculated.total)}</strong></div>
@@ -317,7 +369,7 @@ function QuoteCard({ trip }: { trip: Trip }) {
   </div>;
 }
 
-function CrewZone({ trip, gearOnly = false }: { trip: Trip; gearOnly?: boolean }) {
+function CrewZone({ trip }: { trip: Trip }) {
   const [nickname, setNickname] = useState(() => localStorage.getItem("na-szlaku-nickname") ?? "");
   const [inputName, setInputName] = useState(nickname);
   const [choice, setChoice] = useState<VoteChoice | null>(null);
@@ -328,7 +380,7 @@ function CrewZone({ trip, gearOnly = false }: { trip: Trip; gearOnly?: boolean }
   const [draft, setDraft] = useState("");
   const [message, setMessage] = useState("");
   const [apiUnavailable, setApiUnavailable] = useState(false);
-  const [counts, setCounts] = useState(trip.voteCounts ?? { "jadę": 4, "może": 2, "odpada": 1 });
+  const [counts, setCounts] = useState(trip.voteCounts ?? { "jadę": 0, "może": 0, "odpada": 0 });
   const [dateCounts, setDateCounts] = useState(trip.details.dateVoteCounts ?? {});
 
   useEffect(() => {
@@ -347,11 +399,12 @@ function CrewZone({ trip, gearOnly = false }: { trip: Trip; gearOnly?: boolean }
     });
     return () => { active = false; };
   }, [trip.id, nickname]);
-  useEffect(() => setCounts(trip.voteCounts ?? { "jadę": 4, "może": 2, "odpada": 1 }), [trip.voteCounts]);
+  useEffect(() => setCounts(trip.voteCounts ?? { "jadę": 0, "może": 0, "odpada": 0 }), [trip.voteCounts]);
   useEffect(() => setDateCounts(trip.details.dateVoteCounts ?? {}), [trip.details.dateVoteCounts]);
+
   const saveName = () => {
     const next = inputName.trim();
-    if (!next) { setMessage("Wpisz imię lub ksywkę, żeby dołączyć do głosowania."); return; }
+    if (!next) { setMessage("Wpisz imię lub ksywkę, żeby dołączyć."); return; }
     setNickname(next);
     localStorage.setItem("na-szlaku-nickname", next);
     setMessage("");
@@ -414,9 +467,17 @@ function CrewZone({ trip, gearOnly = false }: { trip: Trip; gearOnly?: boolean }
     } catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się dodać komentarza."); }
   };
 
-  if (gearOnly) return <section className="detail-section crew-zone" id="ekipa">
-    <div className="crew-zone-heading"><div><span className="eyebrow">WSPÓLNA LISTA</span><h2>Ekwipunek<span className="brand-period">.</span></h2><p>Przypisz sobie rzeczy i oznacz je jako spakowane.</p></div></div>
+  return <section className="detail-section crew-zone" id="ekipa">
+    <div className="crew-zone-heading"><div><span className="eyebrow">NASZA STREFA</span><h2>Ekipa i ekwipunek<span className="brand-period">.</span></h2><p>Bez zakładania kont — wpisz ksywkę, zagłosuj i podzielcie się sprzętem.</p></div></div>
+    {apiUnavailable && <div className="inline-notice">Głosy i komentarze pojawią się po połączeniu z bazą D1.</div>}
     <div className="nickname-row"><label htmlFor="nickname">Twoje imię lub ksywka</label><div><input id="nickname" value={inputName} onChange={(event) => setInputName(event.target.value)} placeholder="np. Oskar" maxLength={40} /><button className="button button-dark" onClick={saveName}>{nickname ? "Zapisano" : "Dołącz"} <ArrowRight size={14} /></button></div></div>
+    <div className="crew-grid">
+      <div className="crew-poll"><div className="poll-title"><span className="eyebrow">GŁOS EKIPY</span><strong>Kto jedzie?</strong></div><div className="vote-options">
+        {([{ value: "jadę", emoji: "🔥", label: "Jadę" }, { value: "może", emoji: "🤔", label: "Może" }, { value: "odpada", emoji: "❌", label: "Odpada" }] as const).map((vote) => <button key={vote.value} className={`vote-option ${choice === vote.value ? "vote-active" : ""}`} onClick={() => void castVote(vote.value)}><span>{vote.emoji}</span><strong>{vote.label}</strong><small>{counts[vote.value] ?? 0} głosów</small></button>)}
+      </div>
+      <div className="poll-progress"><span style={{ width: `${Math.max(counts["jadę"] / Math.max(Object.values(counts).reduce((a, b) => a + b, 0), 1) * 100, 8)}%` }} /></div><p className="poll-footnote">{counts["jadę"] ?? 0} osób już jest na tak</p></div>
+      {trip.details.dates.length > 0 && <div className="date-poll"><div className="poll-title"><span className="eyebrow">ZAKREŚL W KALENDARZU</span><strong>Kiedy pasuje?</strong></div>{trip.details.dates.map((date) => <button className={`date-option ${dateChoice === date ? "date-active" : ""}`} key={date} onClick={() => void castDateVote(date)}><CalendarDays size={15} /><span>{date}</span><small>{dateCounts[date] ?? 0} głosów</small><span className="date-check">{dateChoice === date ? <Check size={14} /> : ""}</span></button>)}<p className="poll-footnote">Wskaż termin, który najbardziej Ci pasuje.</p></div>}
+    </div>
     <div className="gear-list">
       <div className="comments-head"><div><span className="eyebrow">WSPÓLNY EKWIPUNEK</span><h3>Co zabieramy?</h3></div><span className="comment-count">{gear.filter((item) => item.isPacked).length}/{gear.length} spakowane</span></div>
       <div className="gear-progress"><span style={{ width: `${gear.length ? gear.filter((item) => item.isPacked).length / gear.length * 100 : 0}%` }} /></div>
@@ -429,31 +490,7 @@ function CrewZone({ trip, gearOnly = false }: { trip: Trip; gearOnly?: boolean }
       </div>)}
     </div>
     {message && <p className="form-message" role="status">{message}</p>}
-  </section>;
-
-  return <section className="detail-section crew-zone" id="ekipa">
-    <div className="crew-zone-heading"><div><span className="eyebrow">NASZA MAŁA STREFA</span><h2>Strefa ekipy<span className="brand-period">.</span></h2><p>Bez kont i haseł. Wystarczy ksywka — resztę ogarniemy razem.</p></div><div className="crew-avatar-stack"><i>O</i><i>M</i><i>K</i><i>+4</i></div></div>
-    {apiUnavailable && <div className="inline-notice">Głosy i komentarze pojawią się, gdy połączysz aplikację z bazą D1.</div>}
-    <div className="nickname-row"><label htmlFor="nickname">Twoje imię lub ksywka</label><div><input id="nickname" value={inputName} onChange={(event) => setInputName(event.target.value)} placeholder="np. Oskar" maxLength={40} /><button className="button button-dark" onClick={saveName}>{nickname ? "Zapisano" : "Dołącz"} <ArrowRight size={14} /></button></div></div>
-    <div className="crew-grid">
-      <div className="crew-poll"><div className="poll-title"><span className="eyebrow">GŁOS EKIPY</span><strong>Kto jedzie?</strong></div><div className="vote-options">
-        {([{ value: "jadę", emoji: "🔥", label: "Jadę" }, { value: "może", emoji: "🤔", label: "Może" }, { value: "odpada", emoji: "❌", label: "Odpada" }] as const).map((vote) => <button key={vote.value} className={`vote-option ${choice === vote.value ? "vote-active" : ""}`} onClick={() => void castVote(vote.value)}><span>{vote.emoji}</span><strong>{vote.label}</strong><small>{counts[vote.value] ?? 0} głosów</small></button>)}
-      </div>
-      <div className="poll-progress"><span style={{ width: `${Math.max(counts["jadę"] / Math.max(Object.values(counts).reduce((a, b) => a + b, 0), 1) * 100, 8)}%` }} /></div><p className="poll-footnote">{counts["jadę"] ?? 0} osób już jest na tak</p></div>
-      <div className="date-poll"><div className="poll-title"><span className="eyebrow">ZAKREŚL W KALENDARZU</span><strong>Kiedy pasuje?</strong></div>{trip.details.dates.map((date) => <button className={`date-option ${dateChoice === date ? "date-active" : ""}`} key={date} onClick={() => void castDateVote(date)}><CalendarDays size={15} /><span>{date}</span><small>{dateCounts[date] ?? 0} głosów</small><span className="date-check">{dateChoice === date ? <Check size={14} /> : ""}</span></button>)}<p className="poll-footnote">Wskaż termin, który najbardziej Ci pasuje.</p></div>
-    </div>
-    <div className="gear-list">
-      <div className="comments-head"><div><span className="eyebrow">WSPÓLNY EKWIPUNEK</span><h3>Co zabieramy?</h3></div><span className="comment-count">{gear.filter((item) => item.isPacked).length}/{gear.length} spakowane</span></div>
-      <form className="gear-add-form" onSubmit={(event) => void addGearItem(event)}><input aria-label="Dodaj rzecz do listy" value={gearDraft} onChange={(event) => setGearDraft(event.target.value)} placeholder="Dodaj rzecz do listy..." maxLength={120} /><button type="submit" className="text-button" disabled={!gearDraft.trim()}><Plus size={14} /> Dodaj</button></form>
-      {gear.length === 0 ? <p className="empty-inline">Lista jest pusta — dodaj pierwszy wspólny element.</p> : gear.map((item) => <div className={`gear-item ${item.isPacked ? "is-packed" : ""}`} key={item.id}>
-        <span className="gear-check">{item.isPacked ? <Check size={15} /> : <Bike size={15} />}</span>
-        <strong>{item.name}</strong>
-        {item.claimedBy ? <span className="gear-claim">{item.claimedBy}</span> : <button className="gear-action" onClick={() => void claimItem(item)}>Biorę to</button>}
-        {item.claimedBy === nickname && <button className="gear-pack-button" onClick={() => void packItem(item)}>{item.isPacked ? "Spakowane" : "Oznacz jako spakowane"}</button>}
-      </div>)}
-    </div>
-    {message && <p className="form-message" role="status">{message}</p>}
-    <div className="comments-area"><div className="comments-head"><div><span className="eyebrow">POMYSŁY I PODPOWIEDZI</span><h3>Co dopisujemy do planu?</h3></div><span className="comment-count">{comments.length} notatek</span></div><form onSubmit={(event) => void postComment(event)} className="comment-form"><input aria-label="Dodaj sugestię" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Znalazłem świetny camping nad jeziorem…" maxLength={1200} /><button type="submit" className="icon-button" aria-label="Wyślij sugestię"><ArrowRight size={17} /></button></form>{comments.length > 0 && <div className="comment-list">{comments.map((comment) => <article className="comment-item" key={comment.id}><span className="comment-avatar">{comment.nickname.slice(0, 1).toUpperCase()}</span><div><strong>{comment.nickname}</strong><small>{new Date(comment.createdAt).toLocaleDateString("pl-PL")}</small><p>{comment.body}</p></div></article>)}</div>}</div>
+    <div className="comments-area"><div className="comments-head"><div><span className="eyebrow">POMYSŁY I PODPOWIEDZI</span><h3>Notatki ekipy</h3></div><span className="comment-count">{comments.length} notatek</span></div><form onSubmit={(event) => void postComment(event)} className="comment-form"><input aria-label="Dodaj sugestię" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Znalazłem świetny camping nad jeziorem…" maxLength={1200} /><button type="submit" className="icon-button" aria-label="Wyślij sugestię"><ArrowRight size={17} /></button></form>{comments.length > 0 && <div className="comment-list">{comments.map((comment) => <article className="comment-item" key={comment.id}><span className="comment-avatar">{comment.nickname.slice(0, 1).toUpperCase()}</span><div><strong>{comment.nickname}</strong><small>{new Date(comment.createdAt).toLocaleDateString("pl-PL")}</small><p>{comment.body}</p></div></article>)}</div>}</div>
   </section>;
 }
 

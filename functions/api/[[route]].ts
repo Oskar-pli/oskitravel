@@ -188,6 +188,12 @@ async function requireAdmin(request: Request, env: Env): Promise<Response | null
   return null;
 }
 
+async function ensureImagesTable(env: Env): Promise<void> {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS images (key TEXT PRIMARY KEY, content_type TEXT NOT NULL, data_base64 TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)",
+  ).run();
+}
+
 function parseTrip(row: TripRow): TripPayload & { voteCounts?: Record<string, number> } {
   const contents = JSON.parse(row.trip_json) as Record<string, unknown> & { details?: Record<string, unknown> };
   const details = contents.details ?? contents;
@@ -466,6 +472,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     let key: string;
     try { key = decodeURIComponent(imageMatch[1]); } catch { return fail("Nieprawidłowy adres obrazu.", 400); }
     if (!/^[a-zA-Z0-9._/-]{1,300}$/.test(key) || key.includes("..") || key.startsWith("/")) return fail("Nieprawidłowy klucz obrazu.", 400);
+    await ensureImagesTable(env);
     const row = await env.DB.prepare("SELECT content_type, data_base64 FROM images WHERE key = ?").bind(key).first<{ content_type: string; data_base64: string }>();
     if (!row) return fail("Nie znaleźliśmy tego obrazu.", 404);
     const decoded = atob(row.data_base64);
@@ -480,9 +487,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (path === "/api/upload" && method === "POST") {
     const denied = await requireAdmin(request, env);
     if (denied) return denied;
-    const length = Number(request.headers.get("Content-Length") ?? 0);
-    const maxImageBytes = 2 * 1024 * 1024;
-    if (length > 3 * 1024 * 1024) return fail("Zdjęcie jest za duże. Maksymalny rozmiar to 2 MB.", 413);
+    const maxImageBytes = 720 * 1024;
     const contentType = request.headers.get("Content-Type") ?? "";
     let imageType: string;
     let imageBytes: Uint8Array;
@@ -499,17 +504,20 @@ async function handle(request: Request, env: Env): Promise<Response> {
       if (typeof body.contentType !== "string" || typeof body.dataBase64 !== "string") return fail("JSON musi zawierać contentType i dataBase64.", 400);
       imageType = body.contentType;
       const encoded = body.dataBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
-      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded) || encoded.length > Math.ceil(maxImageBytes / 3) * 4) return fail("Nieprawidłowe lub za duże dane obrazu.", 413);
+      if (encoded.length > 980 * 1024) return fail("Zdjęcie po kompresji przekracza limit D1 (720 KB).", 413);
       try { imageBytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0)); } catch { return fail("Nie udało się odczytać danych obrazu.", 400); }
     } else {
       return fail("Prześlij obraz jako FormData albo JSON.", 415);
     }
-    if (imageBytes.length === 0 || imageBytes.length > maxImageBytes) return fail("Plik musi mieć od 1 bajta do 2 MB.", 413);
+    if (imageBytes.length === 0 || imageBytes.length > maxImageBytes) {
+      return fail(`Zdjęcie ma ${Math.round(imageBytes.length / 1024)} KB (limit bazy D1 to 720 KB).`, 413);
+    }
     if (!["image/webp", "image/jpeg", "image/png"].includes(imageType)) return fail("Dozwolone są obrazy WebP, JPEG i PNG.", 415);
+    await ensureImagesTable(env);
     const key = crypto.randomUUID();
     let binary = "";
-    for (let offset = 0; offset < imageBytes.length; offset += 0x8000) {
-      binary += String.fromCharCode(...imageBytes.subarray(offset, offset + 0x8000));
+    for (let offset = 0; offset < imageBytes.length; offset += 0x4000) {
+      binary += String.fromCharCode(...imageBytes.subarray(offset, offset + 0x4000));
     }
     await env.DB.prepare("INSERT INTO images (key, content_type, data_base64) VALUES (?, ?, ?)").bind(key, imageType, btoa(binary)).run();
     const apiPrefix = rawPath.startsWith("/travel/api/") ? "/travel/api" : "/api";
@@ -666,6 +674,7 @@ export async function onRequest({ request, env }: PageContext): Promise<Response
     return await handle(request, env);
   } catch (error) {
     console.error("Pages API request failed", error);
-    return fail("Wystąpił błąd serwera. Spróbuj ponownie za chwilę.", 500);
+    const detail = error instanceof Error ? error.message : "Nieznany błąd";
+    return fail(`Błąd serwera: ${detail}`, 500);
   }
 }

@@ -121,7 +121,9 @@ export default function Admin() {
   const [placeQuery, setPlaceQuery] = useState("");
   const [placeResults, setPlaceResults] = useState<PlaceSuggestion[]>([]);
   const [searchingPlace, setSearchingPlace] = useState(false);
+  const [placeSearchError, setPlaceSearchError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const uploadLock = useRef(false);
 
   const previewDiscountPercent = discountPercentFor(previewDiscount, customPreviewDiscount);
   const previewEstimate = estimateTrip(trip, 4, previewDiscountPercent);
@@ -129,7 +131,10 @@ export default function Admin() {
     new Intl.NumberFormat("pl-PL", { style: "currency", currency: "PLN", maximumFractionDigits: 0 }).format(val);
 
   useEffect(() => {
-    api.session().then((result) => setAuthenticated(result.authenticated)).catch(() => setAuthenticated(false));
+    api.session().then((result) => setAuthenticated(result.authenticated)).catch((sessionError: Error) => {
+      setAuthenticated(false);
+      setError(sessionError.message);
+    });
   }, []);
   useEffect(() => {
     if (authenticated) api.trips().then(setTrips).catch((loadError: Error) => setError(loadError.message));
@@ -144,13 +149,18 @@ export default function Admin() {
     const query = placeQuery.trim();
     if (query.length < 2) {
       setPlaceResults([]);
+      setPlaceSearchError("");
+      setSearchingPlace(false);
       return;
     }
+    setPlaceResults([]);
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearchingPlace(true);
+      setPlaceSearchError("");
       try {
-        const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`);
-        if (!res.ok) return;
+        const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`, { signal: controller.signal });
+        if (!res.ok) throw new Error("Nie udało się wyszukać miejsc.");
         const data = await res.json() as {
           features?: Array<{
             geometry?: { coordinates?: [number, number] };
@@ -161,7 +171,8 @@ export default function Admin() {
           .map((feature) => {
             const coords = feature.geometry?.coordinates;
             const props = feature.properties;
-            if (!coords || !props?.name) return null;
+            if (!coords || !props?.name || !Number.isFinite(coords[0]) || !Number.isFinite(coords[1])
+              || Math.abs(coords[0]) > 180 || Math.abs(coords[1]) > 90) return null;
             const extra = [props.city && props.city !== props.name ? props.city : null, props.state, props.country]
               .filter(Boolean)
               .join(", ");
@@ -175,17 +186,39 @@ export default function Admin() {
           .filter((item): item is PlaceSuggestion => item !== null);
         setPlaceResults(items);
       } catch {
+        if (controller.signal.aborted) return;
         setPlaceResults([]);
+        setPlaceSearchError("Nie udało się wyszukać miejsc. Sprawdź połączenie i spróbuj ponownie.");
       } finally {
-        setSearchingPlace(false);
+        if (!controller.signal.aborted) setSearchingPlace(false);
       }
     }, 300);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [placeQuery]);
 
-  const update = (patch: Partial<Trip>) => setTrip((current) => ({ ...current, ...patch }));
+  const update = (patch: Partial<Trip>) => setTrip((current) => {
+    const next = { ...current, ...patch };
+    if (patch.details?.itinerary) {
+      next.details = {
+        ...next.details,
+        itinerary: patch.details.itinerary.map((day, index) => ({ ...day, day: index + 1 })),
+      };
+      next.days = Math.max(1, next.details.itinerary.length);
+    }
+    return next;
+  });
   const updateQuote = (key: keyof Trip["quote"], value: number) => setTrip((current) => ({ ...current, quote: { ...current.quote, [key]: value } }));
   const updateStop = (index: number, patch: Partial<Stop>) => setTrip((current) => ({ ...current, details: { ...current.details, stops: current.details.stops.map((stop, i) => i === index ? { ...stop, ...patch } : stop) } }));
+  const moveStop = (index: number, direction: -1 | 1) => setTrip((current) => {
+    const stops = [...current.details.stops];
+    const target = index + direction;
+    if (target < 0 || target >= stops.length) return current;
+    [stops[index], stops[target]] = [stops[target], stops[index]];
+    return { ...current, details: { ...current.details, stops } };
+  });
   const updateDay = (index: number, patch: Partial<DayPlan>) => setTrip((current) => ({ ...current, details: { ...current.details, itinerary: current.details.itinerary.map((day, i) => i === index ? { ...day, ...patch } : day) } }));
   const updateTrainLeg = (index: number, patch: Partial<TrainLeg>) => setTrip((current) => ({ ...current, trainLegs: current.trainLegs.map((leg, i) => i === index ? { ...leg, ...patch } : leg) }));
   const updateGearItem = (index: number, name: string) => setTrip((current) => ({ ...current, gearItems: (current.gearItems ?? []).map((item, i) => i === index ? { ...item, name } : item) }));
@@ -213,7 +246,16 @@ export default function Admin() {
   const save = async (event?: React.FormEvent) => {
     event?.preventDefault();
     setError(""); setNotice("");
-    const candidate = { ...trip, slug: trip.slug || slugify(trip.title), details: { ...trip.details, route: trip.details.stops.map((stop) => stop.name).filter(Boolean) } };
+    const candidate = {
+      ...trip,
+      days: Math.max(1, trip.details.itinerary.length),
+      slug: trip.slug || slugify(trip.title),
+      details: {
+        ...trip.details,
+        itinerary: trip.details.itinerary.map((day, index) => ({ ...day, day: index + 1 })),
+        route: trip.details.stops.map((stop) => stop.name).filter(Boolean),
+      },
+    };
     if (!candidate.title.trim() || !candidate.slug) { setError("Podaj tytuł wyjazdu w zakładce „1. Trasa i Dni”."); setAdminTab("route"); return; }
     if ((candidate.gearItems ?? []).some((item) => !item.name.trim())) { setError("Uzupełnij nazwę każdego elementu ekwipunku albo usuń pusty wiersz."); setAdminTab("gear"); return; }
     if (!candidate.coverUrl && candidate.details.gallery[0]) candidate.coverUrl = candidate.details.gallery[0];
@@ -221,19 +263,29 @@ export default function Admin() {
     setSaving(true);
     try {
       const saved = await api.saveTrip(candidate, isNew);
-      setTrip(saved); setIsNew(false); setNotice("Zapisano plan! Zmiany są już na stronie.");
-      const updatedTrips = await api.trips();
-      setTrips(updatedTrips);
+      setTrip(saved);
+      setIsNew(false);
+      setTrips((current) => current.some((item) => item.id === saved.id)
+        ? current.map((item) => item.id === saved.id ? saved : item)
+        : [saved, ...current]);
+      setNotice("Zapisano plan. Zmiany są już na stronie.");
+      try {
+        setTrips(await api.trips());
+      } catch {
+        setNotice("Plan został zapisany, ale lista planów nie odświeżyła się. Odśwież stronę, aby ją zaktualizować.");
+      }
     } catch (saveError) { setError(saveError instanceof Error ? saveError.message : "Nie udało się zapisać wyjazdu."); }
     finally { setSaving(false); }
   };
 
   const addImages = async (files: FileList | File[]) => {
+    if (uploadLock.current) return;
     const valid = Array.from(files).filter((file) => file.type.startsWith("image/"));
     if (!valid.length) { setError("Wybierz pliki graficzne, aby dodać zdjęcia."); return; }
+    uploadLock.current = true;
     setError(""); setNotice(""); setUploading(true);
+    const uploaded: string[] = [];
     try {
-      const uploaded: string[] = [];
       for (const file of valid) {
         const compressed = await compressImage(file);
         const formData = new FormData();
@@ -243,7 +295,11 @@ export default function Admin() {
           const body = await response.json().catch(() => null) as { error?: string } | null;
           throw new Error(body?.error ?? `Nie udało się wysłać zdjęcia (${response.status}).`);
         }
-        const result = await response.json() as { url: string };
+        let result: unknown;
+        try { result = await response.json(); } catch { throw new Error("Serwer nie zwrócił prawidłowego adresu przesłanego zdjęcia."); }
+        if (!result || typeof result !== "object" || !("url" in result) || typeof result.url !== "string" || !/^\/(?:travel\/)?api\/images\/[a-zA-Z0-9-]+$/.test(result.url)) {
+          throw new Error("Serwer zwrócił nieprawidłowy adres przesłanego zdjęcia.");
+        }
         uploaded.push(result.url);
       }
       setTrip((current) => {
@@ -251,8 +307,17 @@ export default function Admin() {
         return { ...current, details: { ...current.details, gallery }, coverUrl: current.coverUrl || uploaded[0] };
       });
       setNotice(`Dodano ${uploaded.length} ${uploaded.length === 1 ? "zdjęcie" : "zdjęcia"}. Kliknij „Zapisz plan”, aby je zachować.`);
-    } catch (uploadError) { setError(uploadError instanceof Error ? uploadError.message : "Nie udało się dodać zdjęć."); }
-    finally { setUploading(false); if (fileInput.current) fileInput.current.value = ""; }
+    } catch (uploadError) {
+      if (uploaded.length) {
+        setTrip((current) => {
+          const gallery = [...current.details.gallery, ...uploaded];
+          return { ...current, details: { ...current.details, gallery }, coverUrl: current.coverUrl || uploaded[0] };
+        });
+        setNotice(`Dodano ${uploaded.length} ${uploaded.length === 1 ? "zdjęcie" : "zdjęcia"}. Zapisz plan, aby je zachować.`);
+      }
+      setError(uploadError instanceof Error ? uploadError.message : "Nie udało się dodać zdjęć.");
+    }
+    finally { uploadLock.current = false; setUploading(false); if (fileInput.current) fileInput.current.value = ""; }
   };
 
   const removePhoto = (url: string) => {
@@ -270,7 +335,7 @@ export default function Admin() {
       return { ...current, details: { ...current.details, gallery } };
     });
   };
-  const loadTrip = (selected: Trip) => { setTrip(structuredClone(selected)); setIsNew(false); setAdminTab("route"); setNotice(""); setError(""); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const loadTrip = (selected: Trip) => { const next = structuredClone(selected); next.days = Math.max(1, next.details.itinerary.length); next.details.itinerary = next.details.itinerary.map((day, index) => ({ ...day, day: index + 1 })); setTrip(next); setIsNew(false); setAdminTab("route"); setNotice(""); setError(""); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const newTrip = () => { setTrip(blankTrip()); setIsNew(true); setAdminTab("route"); setNotice(""); setError(""); };
   const deleteTrip = async () => {
     if (isNew || !window.confirm(`Usunąć plan „${trip.title}” wraz z jego zawartością?`)) return;
@@ -310,11 +375,11 @@ export default function Admin() {
     <div className="admin-layout">
       <form className="admin-form" onSubmit={(event) => void save(event)}>
         <nav className="admin-tabs" aria-label="Sekcje edycji">
-          <button type="button" className={adminTab === "route" ? "active" : ""} onClick={() => setAdminTab("route")}>1. Trasa i Dni</button>
-          <button type="button" className={adminTab === "map" ? "active" : ""} onClick={() => setAdminTab("map")}>2. Mapa</button>
-          <button type="button" className={adminTab === "trains" ? "active" : ""} onClick={() => setAdminTab("trains")}>3. Pociągi</button>
-          <button type="button" className={adminTab === "costs" ? "active" : ""} onClick={() => setAdminTab("costs")}>4. Koszty i Zniżka PKP</button>
-          <button type="button" className={adminTab === "gear" ? "active" : ""} onClick={() => setAdminTab("gear")}>5. Zdjęcia i Ekwipunek</button>
+          <button type="button" aria-pressed={adminTab === "route"} className={adminTab === "route" ? "active" : ""} onClick={() => setAdminTab("route")}>1. Trasa i Dni</button>
+          <button type="button" aria-pressed={adminTab === "map"} className={adminTab === "map" ? "active" : ""} onClick={() => setAdminTab("map")}>2. Mapa</button>
+          <button type="button" aria-pressed={adminTab === "trains"} className={adminTab === "trains" ? "active" : ""} onClick={() => setAdminTab("trains")}>3. Pociągi</button>
+          <button type="button" aria-pressed={adminTab === "costs"} className={adminTab === "costs" ? "active" : ""} onClick={() => setAdminTab("costs")}>4. Koszty i Zniżka PKP</button>
+          <button type="button" aria-pressed={adminTab === "gear"} className={adminTab === "gear" ? "active" : ""} onClick={() => setAdminTab("gear")}>5. Zdjęcia i Ekwipunek</button>
         </nav>
 
         {error && <div className="admin-error" role="alert">{error}</div>}
@@ -334,16 +399,16 @@ export default function Admin() {
             <div className="field"><label htmlFor="distance">Dystans rowerem (km)</label><input id="distance" type="number" min="0" value={trip.distanceKm} onChange={(event) => update({ distanceKm: Number(event.target.value) })} /></div>
             <div className="field"><label htmlFor="elevation">Przewyższenie (m)</label><input id="elevation" type="number" min="0" value={trip.elevationGainM} onChange={(event) => update({ elevationGainM: Number(event.target.value) })} /></div>
             <div className="field"><label htmlFor="surface">Nawierzchnia</label><select id="surface" value={trip.surfaceType} onChange={(event) => update({ surfaceType: event.target.value as Trip["surfaceType"] })}><option>Asfalt</option><option>Szuter</option><option>Mix</option></select></div>
-            <div className="field"><label htmlFor="days">Liczba dni</label><input id="days" type="number" min="1" value={trip.days} onChange={(event) => update({ days: Number(event.target.value) })} /></div>
+            <div className="field"><label htmlFor="days">Liczba dni</label><input id="days" className="tabular" type="number" value={Math.max(1, trip.details.itinerary.length)} readOnly /><small className="field-hint">Wyliczana z planu dzień po dniu.</small></div>
             <div className="field full"><label htmlFor="komoot">Link do głównej trasy Komoot</label><input id="komoot" type="url" value={trip.komootUrl} onChange={(event) => update({ komootUrl: event.target.value })} placeholder="https://www.komoot.com/tour/…" /></div>
           </div></section>
 
           <section className="admin-section"><div className="admin-section-title"><strong>Plan dzień po dniu</strong><small>Etapy rowerowe i noclegi</small></div>
             {trip.details.itinerary.map((day, index) => <div className="admin-day-editor" key={`day-${index}`}>
-              <div className="admin-row"><input aria-label={`Tytuł dnia ${index + 1}`} placeholder={`Dzień ${index + 1} — np. Świnoujście → Ystad → Rønne`} value={day.title} onChange={(event) => updateDay(index, { title: event.target.value, day: index + 1 })} /><input className="compact-input" type="number" aria-label="Kilometry" placeholder="km" value={day.distanceKm || ""} onChange={(event) => updateDay(index, { distanceKm: Number(event.target.value) })} /><button type="button" className="small-button" aria-label="Usuń dzień" onClick={() => update({ details: { ...trip.details, itinerary: trip.details.itinerary.filter((_, i) => i !== index).map((item, i) => ({ ...item, day: i + 1 })) } })}><Trash2 size={14} /></button></div>
-              <div className="admin-fields"><div className="field"><label>Czas jazdy</label><input value={day.drive} onChange={(event) => updateDay(index, { drive: event.target.value })} placeholder="np. 3 godz. 20 min" /></div><div className="field"><label>Nazwa noclegu</label><input value={day.stay.name} onChange={(event) => updateDay(index, { stay: { ...day.stay, name: event.target.value } })} placeholder="Nazwa campingu" /></div><div className="field full"><label>Opis dnia</label><textarea value={day.description} onChange={(event) => updateDay(index, { description: event.target.value })} placeholder="Co zobaczymy i gdzie się zatrzymamy?" /></div><div className="field"><label>Link do noclegu</label><input value={day.stay.url} onChange={(event) => updateDay(index, { stay: { ...day.stay, url: event.target.value } })} placeholder="https://" /></div><div className="field"><label>Cena noclegu (zł)</label><input type="number" min="0" value={day.stay.price} onChange={(event) => updateDay(index, { stay: { ...day.stay, price: Number(event.target.value) } })} /></div><div className="field full"><label>Komoot dla tego dnia</label><input type="url" value={day.komootUrl ?? ""} onChange={(event) => updateDay(index, { komootUrl: event.target.value })} placeholder="https://www.komoot.com/tour/…" /></div></div>
+              <div className="admin-row"><input aria-label={`Tytuł dnia ${index + 1}`} placeholder={`Dzień ${index + 1} — np. Świnoujście → Ystad → Rønne`} value={day.title} onChange={(event) => updateDay(index, { title: event.target.value, day: index + 1 })} /><input className="compact-input tabular" type="number" aria-label="Kilometry" placeholder="km" value={day.distanceKm || ""} onChange={(event) => updateDay(index, { distanceKm: Number(event.target.value) })} /><button type="button" className="small-button" aria-label="Usuń dzień" onClick={() => setTrip((current) => { const itinerary = current.details.itinerary.filter((_, i) => i !== index).map((item, i) => ({ ...item, day: i + 1 })); return { ...current, days: Math.max(1, itinerary.length), details: { ...current.details, itinerary } }; })}><Trash2 size={14} /></button></div>
+              <div className="admin-fields"><div className="field"><label>Czas jazdy</label><input value={day.drive} onChange={(event) => updateDay(index, { drive: event.target.value })} placeholder="np. 3 godz. 20 min" /></div><div className="field"><label>Nazwa noclegu</label><input value={day.stay.name} onChange={(event) => updateDay(index, { stay: { ...day.stay, name: event.target.value } })} placeholder="Nazwa kempingu" /></div><div className="field full"><label>Opis dnia</label><textarea value={day.description} onChange={(event) => updateDay(index, { description: event.target.value })} placeholder="Co zobaczymy i gdzie się zatrzymamy?" /></div><div className="field"><label>Link do noclegu</label><input value={day.stay.url} onChange={(event) => updateDay(index, { stay: { ...day.stay, url: event.target.value } })} placeholder="https://" /></div><div className="field"><label>Cena noclegu (zł)</label><input type="number" min="0" value={day.stay.price} onChange={(event) => updateDay(index, { stay: { ...day.stay, price: Number(event.target.value) } })} /></div><div className="field full"><label>Komoot dla tego dnia</label><input type="url" value={day.komootUrl ?? ""} onChange={(event) => updateDay(index, { komootUrl: event.target.value })} placeholder="https://www.komoot.com/tour/…" /></div></div>
             </div>)}
-            <button type="button" className="text-button" onClick={() => update({ details: { ...trip.details, itinerary: [...trip.details.itinerary, { day: trip.details.itinerary.length + 1, title: "", distanceKm: 0, drive: "", description: "", stay: { name: "", url: "", price: 0, tags: [] } }] } })}><Plus size={13} /> Dodaj dzień</button>
+            <button type="button" className="text-button" onClick={() => setTrip((current) => { const itinerary = [...current.details.itinerary, { day: current.details.itinerary.length + 1, title: "", distanceKm: 0, drive: "", description: "", stay: { name: "", url: "", price: 0, tags: [] } }]; return { ...current, days: itinerary.length, details: { ...current.details, itinerary } }; })}><Plus size={13} /> Dodaj dzień</button>
           </section>
         </>}
 
@@ -361,6 +426,7 @@ export default function Admin() {
               {placeQuery && <button type="button" className="small-button" onClick={() => { setPlaceQuery(""); setPlaceResults([]); }}><X size={13} /></button>}
             </div>
             {searchingPlace && <small className="provider-preview">Szukam miejsca na mapie…</small>}
+            {placeSearchError && <small className="place-search-error" role="status">{placeSearchError}</small>}
             {placeResults.length > 0 && (
               <div className="place-suggestions">
                 {placeResults.map((place, idx) => (
@@ -390,7 +456,7 @@ export default function Admin() {
             )}
           </div>
 
-          <div className="admin-fields" style={{ marginTop: 12 }}>
+          <div className="admin-fields admin-fields-spaced">
             <div className="field">
               <label htmlFor="city-preset">Szybki wybór miasta</label>
               <select id="city-preset" defaultValue="" onChange={(event) => {
@@ -417,7 +483,7 @@ export default function Admin() {
             </div>
           </div>
 
-          <div style={{ margin: "14px 0" }}>
+          <div className="admin-map-wrapper">
             <MapView
               stops={trip.details.stops}
               onMapClick={(lat, lng) => {
@@ -436,13 +502,16 @@ export default function Admin() {
 
           {trip.details.stops.map((stop, index) => (
             <div className="admin-day-editor" key={`stop-${index}`}>
-              <div className="admin-row">
+              <div className="admin-row stop-editor-row">
                 <input aria-label={`Nazwa punktu ${index + 1}`} placeholder="Nazwa miejsca" value={stop.name} onChange={(event) => updateStop(index, { name: event.target.value })} />
+                <span className={`stop-kind-badge stop-kind-${stop.kind}`}>{stop.kind === "start" ? "Start" : stop.kind === "stay" ? "Nocleg" : "Przystanek"}</span>
                 <select aria-label={`Rodzaj punktu ${index + 1}`} value={stop.kind} onChange={(event) => updateStop(index, { kind: event.target.value as Stop["kind"] })}>
                   <option value="start">Start</option>
                   <option value="stop">Przystanek</option>
                   <option value="stay">Nocleg</option>
                 </select>
+                <button className="small-button" type="button" aria-label="Przenieś punkt wyżej" title="Przenieś wyżej" disabled={index === 0} onClick={() => moveStop(index, -1)}><ChevronUp size={14} /></button>
+                <button className="small-button" type="button" aria-label="Przenieś punkt niżej" title="Przenieś niżej" disabled={index === trip.details.stops.length - 1} onClick={() => moveStop(index, 1)}><ChevronDown size={14} /></button>
                 <button className="small-button" type="button" aria-label="Usuń punkt" onClick={() => update({ details: { ...trip.details, stops: trip.details.stops.filter((_, i) => i !== index) } })}><Trash2 size={14} /></button>
               </div>
               <div className="admin-fields">
@@ -465,7 +534,7 @@ export default function Admin() {
         {adminTab === "costs" && <section className="admin-section">
           <div className="admin-section-title"><strong>Koszty i zniżka kolejowa</strong><small>Zniżka obejmuje wyłącznie bilety pasażerskie na pociąg</small></div>
           <span className="rail-discount-badge">Zniżka tylko na pociąg</span>
-          <div className="discount-pills" style={{ margin: "12px 0" }}>
+          <div className="discount-pills discount-pills-spaced">
             {([
               { id: "normalny", label: "Normalny (0%)" },
               { id: "szkolna", label: "Szkolna (-37%)" },
@@ -483,7 +552,7 @@ export default function Admin() {
             ))}
           </div>
           {previewDiscount === "custom" && (
-            <div className="field" style={{ maxWidth: 200, marginBottom: 12 }}>
+            <div className="field discount-custom-field">
               <label>Własna ulga na pociąg (%)</label>
               <input type="number" min="0" max="100" value={customPreviewDiscount} onChange={(event) => setCustomPreviewDiscount(Number(event.target.value))} />
             </div>
@@ -491,9 +560,9 @@ export default function Admin() {
           <div className="discount-summary-box">
             <div><span>Bilety kolejowe (4 os.):</span> <strong>{formatPln(previewEstimate.originalTrain)} → {formatPln(previewEstimate.discountedTrain)}</strong></div>
             <div><span>Oszczędność na pociągach:</span> <strong>-{formatPln(previewEstimate.trainSavings)}</strong></div>
-            <div><span>Pozostałe koszty (100% ceny):</span> <strong>{formatPln(previewEstimate.total - previewEstimate.discountedTrain)}</strong></div>
+            <div><span>Pozostałe koszty (100% ceny):</span> <strong>{formatPln(previewEstimate.total - previewEstimate.discountedTrain - previewEstimate.buffer)}</strong></div>
           </div>
-          <div className="admin-fields" style={{ marginTop: 14 }}>
+          <div className="admin-fields admin-fields-spaced">
             <div className="field"><label>Nocleg (zł / noc za grupę)</label><input type="number" min="0" value={trip.quote.stayPerNight} onChange={(event) => updateQuote("stayPerNight", Number(event.target.value))} /></div>
             <div className="field"><label>Promy i przeprawy (zł za grupę)</label><input type="number" min="0" value={trip.quote.tolls} onChange={(event) => updateQuote("tolls", Number(event.target.value))} /></div>
             <div className="field"><label>Jedzenie (zł / os. / dzień)</label><input type="number" min="0" value={trip.quote.foodPerPersonDay} onChange={(event) => updateQuote("foodPerPersonDay", Number(event.target.value))} /></div>
@@ -506,7 +575,7 @@ export default function Admin() {
         {adminTab === "gear" && <>
           <section className="admin-section"><div className="admin-section-title"><strong>Zdjęcia i okładka</strong><small>Automatyczna kompresja do WebP · zapis bezpośrednio w bazie D1</small></div>
             <input ref={fileInput} hidden type="file" accept="image/*" multiple onChange={(event) => event.target.files && void addImages(event.target.files)} />
-            <div className={`admin-drop ${dragging ? "dragging" : ""}`} onClick={() => fileInput.current?.click()} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void addImages(event.dataTransfer.files); }}>
+            <div className={`admin-drop ${dragging ? "dragging" : ""}`} role="button" tabIndex={0} aria-label="Wybierz lub upuść zdjęcia do galerii" onClick={() => fileInput.current?.click()} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); fileInput.current?.click(); } }} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void addImages(event.dataTransfer.files); }}>
               {uploading ? <><UploadCloud size={23} /><strong>Kompresujemy i zapisujemy zdjęcie w D1…</strong><small>Chwilka…</small></> : <><ImagePlus size={23} /><strong>Upuść zdjęcia albo kliknij, aby wybrać</strong><small>JPG, PNG, WebP · kliknij zdjęcie poniżej, aby ustawić jako okładkę</small></>}
             </div>
             {!!trip.details.gallery.length && <div className="admin-gallery">{trip.details.gallery.map((url, index) => <div className={`admin-photo ${trip.coverUrl === url ? "selected" : ""}`} key={`${url}-${index}`}><button type="button" title="Ustaw jako okładkę" onClick={() => update({ coverUrl: url })}><img src={url} alt={`Zdjęcie ${index + 1}`} />{trip.coverUrl === url && <span>OKŁADKA</span>}</button><div className="admin-photo-controls"><button type="button" aria-label="Przenieś wcześniej" disabled={!index} onClick={() => movePhoto(index, -1)}><ChevronUp size={12} /></button><button type="button" aria-label="Przenieś później" disabled={index === trip.details.gallery.length - 1} onClick={() => movePhoto(index, 1)}><ChevronDown size={12} /></button><button type="button" aria-label="Usuń zdjęcie" onClick={() => removePhoto(url)}><X size={12} /></button></div></div>)}</div>}
@@ -521,7 +590,7 @@ export default function Admin() {
 
       <aside className="admin-preview">
         <img className="admin-preview-image" src={trip.coverUrl || "https://images.unsplash.com/photo-1507035895480-2b3156c31fc8?auto=format&fit=crop&w=800&q=75"} alt="Podgląd okładki" />
-        <span className="eyebrow">BIKEPACKING · PODGLĄD</span>
+        <span className="eyebrow">WYPRAWA ROWEROWA · PODGLĄD</span>
         <h3>{trip.title || "Nazwa wyprawy"}</h3>
         <p>{trip.summary || "Podsumowanie planu wyprawy."}</p>
         <div className="admin-preview-stats">
@@ -530,7 +599,7 @@ export default function Admin() {
           <span>{formatPln(previewEstimate.perPerson)} / os.</span>
         </div>
         {!isNew && <button className="admin-delete-button" type="button" disabled={deleting} onClick={() => void deleteTrip()}><Trash2 size={14} /> {deleting ? "Usuwanie…" : "Usuń ten plan"}</button>}
-        <div className="admin-section-title" style={{ margin: "17px 4px 8px" }}><strong>Zapisane plany</strong><small>{trips.length}</small></div>
+        <div className="admin-section-title admin-saved-heading"><strong>Zapisane plany</strong><small>{trips.length}</small></div>
         {trips.map((saved) => <button key={saved.id} className="admin-saved-trip" type="button" onClick={() => loadTrip(saved)}><span><strong>{saved.title}</strong><small>{saved.details.route.slice(0, 3).join(" → ") || `${saved.origin} → ${saved.destination}`}</small></span><ArrowRight size={14} /></button>)}
       </aside>
     </div>

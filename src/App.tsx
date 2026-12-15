@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bike, CalendarDays, Check, ChevronDown,
-  ChevronLeft, ChevronRight, Clock3, Compass, Copy, ExternalLink, LockKeyhole, MapPin, Moon,
-  Plus, Share2, Sun, TrainFront, Users, X,
+  ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, BadgeCheck, Bike, CalendarDays, Check,
+  ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Compass, Copy,
+  ExternalLink, Fuel, Lightbulb, LockKeyhole, MapPin, Moon, Plus, Share2, Ship, Sparkles,
+  Sun, Tent, ThumbsDown, ThumbsUp, TrainFront, Utensils, Users, X,
 } from "lucide-react";
 import { api, appPath } from "./api";
 import { seedTrip, seedTrips } from "./seed";
@@ -12,7 +13,6 @@ import { detectTrainProvider } from "./trainProvider";
 import { MapView } from "./MapView";
 import { discountPercentFor, estimateTrip } from "./costs";
 import Admin from "./Admin";
-import "./polish.css";
 
 const filters = [
   { label: "Wszystkie", value: "all" },
@@ -22,6 +22,7 @@ const filters = [
 ];
 
 const statusNames: Record<TripStatus, string> = { pomysl: "Pomysł", planowanie: "W planowaniu", zaklepane: "Zaklepane" };
+const statusIcons = { pomysl: Lightbulb, planowanie: CalendarDays, zaklepane: BadgeCheck };
 const money = (value: number, currency: "PLN" | "EUR" = "PLN") =>
   new Intl.NumberFormat("pl-PL", { style: "currency", currency, maximumFractionDigits: 0 }).format(value);
 
@@ -103,7 +104,8 @@ function Home({ filter }: { filter: string }) {
     <main className="feed-page page-wrap">
       <section className="feed-section" id="wyjazdy">
         <div className="feed-heading"><div><span className="eyebrow">ROWEREM · POCIĄGIEM</span><h1>Wyprawy</h1></div><span className="trip-count">{trips.length} {trips.length === 1 ? "plan" : "plany"}</span></div>
-        {previewMode && <div className="preview-notice"><span>Podgląd lokalny</span> API niedostępne — pokazujemy zapisany plan. {loadError}</div>}
+        {previewMode && <div className="preview-notice" role="status"><span>Podgląd lokalny</span> API niedostępne — pokazujemy zapisany plan. {loadError}</div>}
+        {!previewMode && loadError && <div className="inline-notice" role="status">{loadError}</div>}
         {shownTrips.length === 0 ? <div className="empty-state"><Compass size={26} /><h3>Brak wyjazdów</h3><p>W tej kategorii nie ma jeszcze planów.</p></div> : <div className="trip-grid">{shownTrips.map((trip) => <TripCard key={trip.id} trip={trip} copied={copied === trip.id} onShare={() => void share(trip)} />)}</div>}
       </section>
     </main>
@@ -112,11 +114,12 @@ function Home({ filter }: { filter: string }) {
 
 function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onShare: () => void }) {
   const estimateValue = estimateTrip(trip, 4).perPerson;
+  const StatusIcon = statusIcons[trip.status];
   return (
     <article className="trip-card">
       <Link to={`/wycieczka/${trip.slug}`} className="trip-card-image">
         <img src={trip.coverUrl} alt={trip.title} loading="lazy" />
-        <div className="photo-topline"><span className={`status-badge status-${trip.status}`}>{statusNames[trip.status]}</span><span>BIKEPACKING · TRAIN</span></div>
+        <div className="photo-topline"><span className={`status-badge status-${trip.status}`}><StatusIcon size={13} />{statusNames[trip.status]}</span><span>ROWEREM · POCIĄGIEM</span></div>
         <div className="ticket-route">
           <span><small>START</small><strong>{trip.origin || trip.details.route[0]}</strong></span>
           <ArrowRight size={18} />
@@ -133,12 +136,11 @@ function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onSh
           <span><strong>{trip.days}</strong> dni</span>
           <span><strong>~{money(estimateValue).replace(/\s/g, "\u00a0")}</strong>/os.</span>
         </div>
-        <div className="ticket-perforation"><span /></div>
         <div className="trip-card-bottom">
           <span className="surface-label">{trip.surfaceType} · {trip.voteCounts?.jadę ?? 0} jadą</span>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="trip-card-actions">
             <button className="share-button" onClick={onShare} aria-label="Udostępnij propozycję">{copied ? <Check size={15} /> : <Share2 size={15} />}<span>{copied ? "Skopiowano" : "Udostępnij"}</span></button>
-            <Link to={`/wycieczka/${trip.slug}`} className="button button-primary" style={{ padding: "8px 14px", fontSize: 13 }}>Otwórz <ArrowRight size={14} /></Link>
+            <Link to={`/wycieczka/${trip.slug}`} className="button button-primary trip-open-button">Otwórz <ArrowRight size={14} /></Link>
           </div>
         </div>
       </div>
@@ -148,32 +150,72 @@ function TripCard({ trip, copied, onShare }: { trip: Trip; copied: boolean; onSh
 
 function TripPage() {
   const { slug = "" } = useParams();
-  const [trip, setTrip] = useState<Trip | null>(slug === seedTrip.slug ? seedTrip : null);
+  const [trip, setTrip] = useState<Trip | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
   const [pageError, setPageError] = useState("");
   const [lightbox, setLightbox] = useState<number | null>(null);
+  const [summaryCopied, setSummaryCopied] = useState(false);
+  const [summaryCopyError, setSummaryCopyError] = useState("");
   const [activeTab, setActiveTab] = useState<"plan" | "trains" | "costs" | "crew">("plan");
   const touchStartX = useRef<number | null>(null);
+  const lightboxRef = useRef<HTMLDivElement>(null);
+  const lightboxCloseRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    api.trip(slug).then(setTrip).catch((error: Error) => {
+    let active = true;
+    setTrip(slug === seedTrip.slug ? seedTrip : null);
+    setPageError("");
+    setPreviewMode(false);
+    api.trip(slug).then((nextTrip) => {
+      if (active) setTrip(nextTrip);
+    }).catch((error: Error) => {
+      if (!active) return;
       if (slug === seedTrip.slug) setPreviewMode(true);
       else setPageError(error.message);
     });
+    return () => { active = false; };
   }, [slug]);
 
   useEffect(() => {
     if (lightbox === null) return;
+    const previousFocus = document.activeElement;
+    lightboxCloseRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setLightbox(null);
       if (event.key === "ArrowRight") setLightbox((value) => value === null ? null : (value + 1) % (trip?.details.gallery.length ?? 1));
       if (event.key === "ArrowLeft") setLightbox((value) => value === null ? null : (value - 1 + (trip?.details.gallery.length ?? 1)) % (trip?.details.gallery.length ?? 1));
+      if (event.key === "Tab") {
+        const buttons = Array.from(lightboxRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+        const first = buttons[0];
+        const last = buttons.at(-1);
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (previousFocus instanceof HTMLElement && document.contains(previousFocus)) previousFocus.focus();
+    };
   }, [lightbox, trip]);
 
   if (!trip) return <main className="page-wrap loading-page">{pageError ? <><h1>Nie znaleźliśmy tej podróży.</h1><p>{pageError}</p><Link className="text-link" to="/">Wróć do wyjazdów <ArrowRight size={15} /></Link></> : <div className="loading-mark"><Compass size={28} /><span>Układamy mapę...</span></div>}</main>;
+
+  const copySummary = async () => {
+    try {
+      await navigator.clipboard.writeText(`${trip.title}\n${trip.origin} → ${trip.destination}\n${trip.summary}\n${trip.distanceKm.toLocaleString("pl-PL")} km · ${trip.elevationGainM.toLocaleString("pl-PL")} m przewyższenia · ${trip.days} dni`);
+      setSummaryCopied(true);
+      setSummaryCopyError("");
+      window.setTimeout(() => setSummaryCopied(false), 1800);
+    } catch {
+      setSummaryCopyError("Nie udało się skopiować podsumowania. Sprawdź uprawnienia przeglądarki.");
+    }
+  };
 
   return (
     <main>
@@ -182,7 +224,7 @@ function TripPage() {
         <div className="detail-hero-overlay" />
         <div className="detail-hero-content page-wrap">
           <Link to="/" className="back-link"><ArrowLeft size={15} /> Wszystkie wyjazdy</Link>
-          <div className="detail-title-lockup"><span className="eyebrow light-eyebrow">{trip.title.toUpperCase()} · {trip.surfaceType.toUpperCase()} · {statusNames[trip.status].toUpperCase()}</span><h1>{trip.origin} → {trip.destination}</h1><p>{trip.summary}</p></div>
+          <div className="detail-title-lockup"><span className="eyebrow light-eyebrow">{trip.title.toUpperCase()} · {trip.surfaceType.toUpperCase()} · {statusNames[trip.status].toUpperCase()}</span><h1>{trip.origin} → {trip.destination}</h1><p>{trip.summary}</p><button className="summary-copy-button" type="button" onClick={() => void copySummary()}>{summaryCopied ? <Check size={14} /> : <Copy size={14} />}{summaryCopied ? "Skopiowano podsumowanie" : "Kopiuj podsumowanie"}</button>{summaryCopyError && <p className="summary-copy-error" role="status">{summaryCopyError}</p>}</div>
           <div className="detail-glass">
             <div><CalendarDays size={17} /><span><small>TERMIN</small><strong>{formatDates(trip)}</strong></span></div>
             <div><MapPin size={17} /><span><small>DYSTANS</small><strong className="tabular">{trip.distanceKm.toLocaleString("pl-PL")} km</strong></span></div>
@@ -193,10 +235,10 @@ function TripPage() {
         </div>
       </section>
       <nav className="detail-tabs page-wrap" aria-label="Sekcje wyprawy">
-        <button className={activeTab === "plan" ? "active" : ""} onClick={() => setActiveTab("plan")}>Plan i Mapa</button>
-        <button className={activeTab === "trains" ? "active" : ""} onClick={() => setActiveTab("trains")}>Pociągi ({trip.trainLegs.length})</button>
-        <button className={activeTab === "costs" ? "active" : ""} onClick={() => setActiveTab("costs")}>Koszty i Zniżka</button>
-        <button className={activeTab === "crew" ? "active" : ""} onClick={() => setActiveTab("crew")}>Ekipa i Ekwipunek</button>
+        <button aria-pressed={activeTab === "plan"} className={activeTab === "plan" ? "active" : ""} onClick={() => setActiveTab("plan")}>Plan i Mapa</button>
+        <button aria-pressed={activeTab === "trains"} className={activeTab === "trains" ? "active" : ""} onClick={() => setActiveTab("trains")}>Pociągi ({trip.trainLegs.length})</button>
+        <button aria-pressed={activeTab === "costs"} className={activeTab === "costs" ? "active" : ""} onClick={() => setActiveTab("costs")}>Koszty i Zniżka</button>
+        <button aria-pressed={activeTab === "crew"} className={activeTab === "crew" ? "active" : ""} onClick={() => setActiveTab("crew")}>Ekipa i Ekwipunek</button>
       </nav>
       <div className="page-wrap detail-layout">
         <div className="detail-main">
@@ -257,7 +299,7 @@ function TripPage() {
           </div>
         </aside>
       </div>
-      {lightbox !== null && <div className="lightbox" role="dialog" aria-modal="true" aria-label="Galeria zdjęć" onClick={() => setLightbox(null)}><button className="lightbox-close icon-button" onClick={() => setLightbox(null)} aria-label="Zamknij"><X /></button><button className="lightbox-arrow lightbox-prev icon-button" aria-label="Poprzednie zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox - 1 + trip.details.gallery.length) % trip.details.gallery.length); }}><ChevronLeft /></button><img src={trip.details.gallery[lightbox]} alt={`Zdjęcie ${lightbox + 1}`} onClick={(event) => event.stopPropagation()} onTouchStart={(event) => { touchStartX.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { const endX = event.changedTouches[0]?.clientX; if (touchStartX.current !== null && endX !== undefined && Math.abs(endX - touchStartX.current) > 48) setLightbox((lightbox + (endX < touchStartX.current ? 1 : -1) + trip.details.gallery.length) % trip.details.gallery.length); touchStartX.current = null; }} /><button className="lightbox-arrow lightbox-next icon-button" aria-label="Następne zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox + 1) % trip.details.gallery.length); }}><ChevronRight /></button><span className="lightbox-count">{lightbox + 1} / {trip.details.gallery.length}</span></div>}
+      {lightbox !== null && <div ref={lightboxRef} className="lightbox" role="dialog" aria-modal="true" aria-label="Galeria zdjęć" onClick={() => setLightbox(null)}><button ref={lightboxCloseRef} className="lightbox-close icon-button" onClick={() => setLightbox(null)} aria-label="Zamknij"><X /></button><button className="lightbox-arrow lightbox-prev icon-button" aria-label="Poprzednie zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox - 1 + trip.details.gallery.length) % trip.details.gallery.length); }}><ChevronLeft /></button><img src={trip.details.gallery[lightbox]} alt={`Zdjęcie ${lightbox + 1}`} onClick={(event) => event.stopPropagation()} onTouchStart={(event) => { touchStartX.current = event.touches[0]?.clientX ?? null; }} onTouchEnd={(event) => { const endX = event.changedTouches[0]?.clientX; if (touchStartX.current !== null && endX !== undefined && Math.abs(endX - touchStartX.current) > 48) setLightbox((lightbox + (endX < touchStartX.current ? 1 : -1) + trip.details.gallery.length) % trip.details.gallery.length); touchStartX.current = null; }} /><button className="lightbox-arrow lightbox-next icon-button" aria-label="Następne zdjęcie" onClick={(event) => { event.stopPropagation(); setLightbox((lightbox + 1) % trip.details.gallery.length); }}><ChevronRight /></button><span className="lightbox-count">{lightbox + 1} / {trip.details.gallery.length}</span></div>}
     </main>
   );
 }
@@ -296,6 +338,7 @@ function QuoteCard({ trip }: { trip: Trip }) {
   const [customDiscount, setCustomDiscount] = useState(0);
   const [currency, setCurrency] = useState<"PLN" | "EUR">("PLN");
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
 
   const percent = discountPercentFor(discount, customDiscount);
   const calculated = useMemo(() => estimateTrip(trip, crew, percent), [trip, crew, percent]);
@@ -304,8 +347,8 @@ function QuoteCard({ trip }: { trip: Trip }) {
 
   const copyQuote = async () => {
     const text = `WYCENA: ${trip.title}\n${crew} osób · ${trip.days} dni · ${trip.distanceKm.toLocaleString("pl-PL")} km\nBilety kolejowe przed zniżką: ${value(calculated.originalTrain)}\nBilety kolejowe po zniżce -${percent}%: ${value(calculated.discountedTrain)}\nPozostałe koszty (100% ceny): ${value(calculated.total - calculated.discountedTrain - calculated.buffer)}\nRezerwa ${trip.quote.bufferPercent}%: ${value(calculated.buffer)}\nRazem: ${value(calculated.total)}\nNa osobę: ${value(calculated.perPerson)}`;
-    try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1800); }
-    catch { setCopied(false); }
+    try { await navigator.clipboard.writeText(text); setCopied(true); setCopyError(""); window.setTimeout(() => setCopied(false), 1800); }
+    catch { setCopied(false); setCopyError("Nie udało się skopiować wyceny. Sprawdź uprawnienia przeglądarki."); }
   };
 
   const rows = [
@@ -315,14 +358,14 @@ function QuoteCard({ trip }: { trip: Trip }) {
         : "Bilety kolejowe (pasażerowie)",
       note: percent > 0 ? `Zastosowano zniżkę -${percent}% tylko na pociąg (oszczędzasz ${value(calculated.trainSavings)})` : "Cena 100% bez ulgi",
       amount: calculated.discountedTrain,
-      icon: "🚆",
+      icon: <TrainFront size={16} />,
     },
-    { title: "Przewóz roweru w pociągu", note: "100% ceny — ulga nie obejmuje roweru", amount: calculated.bikeTickets, icon: "🚲" },
-    ...(calculated.fuel > 0 ? [{ title: "Dojazd samochodem", note: "100% ceny — bez zniżki", amount: calculated.fuel, icon: "⛽" }] : []),
-    { title: "Noclegi", note: `${Math.max(trip.days - 1, 1)} nocy · 100% ceny (bez zniżki)`, amount: calculated.stays, icon: "⛺" },
-    { title: "Promy i lokalny transport", note: "100% ceny — bez zniżki", amount: calculated.ferries, icon: "⛴️" },
-    { title: "Jedzenie i atrakcje", note: `${crew} osób · ${trip.days} dni · 100% ceny`, amount: calculated.food + calculated.other, icon: "🍽️" },
-    { title: `Zapas ${trip.quote.bufferPercent}%`, note: "Na niespodzianki po drodze", amount: calculated.buffer, icon: "＋" },
+    { title: "Przewóz roweru w pociągu", note: "100% ceny — ulga nie obejmuje roweru", amount: calculated.bikeTickets, icon: <Bike size={16} /> },
+    ...(calculated.fuel > 0 ? [{ title: "Dojazd samochodem", note: "100% ceny — bez zniżki", amount: calculated.fuel, icon: <Fuel size={16} /> }] : []),
+    { title: "Noclegi", note: `${Math.max(trip.days - 1, 1)} nocy · 100% ceny (bez zniżki)`, amount: calculated.stays, icon: <Tent size={16} /> },
+    { title: "Promy i lokalny transport", note: "100% ceny — bez zniżki", amount: calculated.ferries, icon: <Ship size={16} /> },
+    { title: "Jedzenie i atrakcje", note: `${crew} osób · ${trip.days} dni · 100% ceny`, amount: calculated.food + calculated.other, icon: <Utensils size={16} /> },
+    { title: `Zapas ${trip.quote.bufferPercent}%`, note: "Na niespodzianki po drodze", amount: calculated.buffer, icon: <Sparkles size={16} /> },
   ];
 
   return <div className="quote-card">
@@ -338,7 +381,7 @@ function QuoteCard({ trip }: { trip: Trip }) {
     </div>
 
     <span className="rail-discount-badge">Zniżka tylko na pociąg</span>
-    <div className="discount-pills" style={{ marginTop: 10 }}>
+    <div className="discount-pills discount-pills-spaced">
       {([
         { id: "normalny", label: "Normalny (0%)" },
         { id: "szkolna", label: "Szkolna (-37%)" },
@@ -356,7 +399,7 @@ function QuoteCard({ trip }: { trip: Trip }) {
       ))}
     </div>
     {discount === "custom" && (
-      <div className="discount-control" style={{ marginTop: 10 }}>
+      <div className="discount-control discount-custom-control">
         <label htmlFor="rail-discount">Własna ulga na bilet kolejowy (%)</label>
         <input id="rail-discount" aria-label="Własna ulga procentowa" type="number" min="0" max="100" value={customDiscount} onChange={(event) => setCustomDiscount(Number(event.target.value))} />
       </div>
@@ -366,6 +409,7 @@ function QuoteCard({ trip }: { trip: Trip }) {
     <div className="quote-rows">{rows.map((row) => <div className="quote-row" key={row.title}><span className="quote-icon">{row.icon}</span><span className="quote-row-name"><strong>{row.title}</strong><small>{row.note}</small></span><strong className="quote-row-amount">{value(row.amount)}</strong></div>)}</div>
     <div className="quote-grand-total"><span>Łącznie dla ekipy <small>{crew} osób</small></span><strong>{value(calculated.total)}</strong></div>
     <div className="quote-footer"><span>Szacunek w EUR przy stałym kursie 1 EUR = 4,35 PLN.</span><button className="text-button" onClick={() => void copyQuote()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Skopiowano" : "Kopiuj wycenę"}</button></div>
+    {copyError && <p className="copy-error" role="status">{copyError}</p>}
   </div>;
 }
 
@@ -382,10 +426,41 @@ function CrewZone({ trip }: { trip: Trip }) {
   const [apiUnavailable, setApiUnavailable] = useState(false);
   const [counts, setCounts] = useState(trip.voteCounts ?? { "jadę": 0, "może": 0, "odpada": 0 });
   const [dateCounts, setDateCounts] = useState(trip.details.dateVoteCounts ?? {});
+  const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
+  const tripIdRef = useRef(trip.id);
+  const pendingRef = useRef(new Set<string>());
+
+  useLayoutEffect(() => {
+    tripIdRef.current = trip.id;
+  }, [trip.id]);
 
   useEffect(() => {
-    api.comments(trip.id).then(setComments).catch(() => setApiUnavailable(true));
-    api.gear(trip.id).then(setGear).catch(() => setGear(trip.gearItems ?? []));
+    let active = true;
+    tripIdRef.current = trip.id;
+    pendingRef.current = new Set();
+    setPendingActions(new Set());
+    setChoice(null);
+    setDateChoice("");
+    setComments([]);
+    setGear(trip.gearItems ?? []);
+    setApiUnavailable(false);
+    setMessage("");
+    setCounts(trip.voteCounts ?? { "jadę": 0, "może": 0, "odpada": 0 });
+    setDateCounts(trip.details.dateVoteCounts ?? {});
+    api.comments(trip.id).then((result) => {
+      if (active) setComments(result);
+    }).catch(() => {
+      if (active) setApiUnavailable(true);
+    });
+    api.gear(trip.id).then((result) => {
+      if (active) setGear(result);
+    }).catch(() => {
+      if (active) {
+        setGear(trip.gearItems ?? []);
+        setApiUnavailable(true);
+      }
+    });
+    return () => { active = false; };
   }, [trip.id]);
   useEffect(() => {
     if (!nickname) return;
@@ -399,8 +474,21 @@ function CrewZone({ trip }: { trip: Trip }) {
     });
     return () => { active = false; };
   }, [trip.id, nickname]);
-  useEffect(() => setCounts(trip.voteCounts ?? { "jadę": 0, "może": 0, "odpada": 0 }), [trip.voteCounts]);
-  useEffect(() => setDateCounts(trip.details.dateVoteCounts ?? {}), [trip.details.dateVoteCounts]);
+
+  const beginAction = (key: string) => {
+    if (pendingRef.current.has(key)) return false;
+    const next = new Set(pendingRef.current);
+    next.add(key);
+    pendingRef.current = next;
+    setPendingActions(next);
+    return true;
+  };
+  const endAction = (key: string) => {
+    const next = new Set(pendingRef.current);
+    next.delete(key);
+    pendingRef.current = next;
+    setPendingActions(next);
+  };
 
   const saveName = () => {
     const next = inputName.trim();
@@ -411,38 +499,54 @@ function CrewZone({ trip }: { trip: Trip }) {
   };
   const castVote = async (next: VoteChoice) => {
     if (!nickname) { setMessage("Najpierw wpisz imię lub ksywkę."); return; }
+    const action = `vote:${trip.id}`;
+    if (!beginAction(action)) return;
     try {
       await api.vote(trip.id, nickname, next);
+      if (tripIdRef.current !== trip.id) return;
       setCounts((current) => ({ ...current, ...(choice && choice !== next ? { [choice]: Math.max(0, current[choice] - 1) } : {}), [next]: current[next] + (choice === next ? 0 : 1) }));
       setChoice(next);
       setMessage("Twój głos jest zapisany — dzięki!");
     }
-    catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się zapisać głosu."); }
+    catch (error) { if (tripIdRef.current === trip.id) setMessage(error instanceof Error ? error.message : "Nie udało się zapisać głosu."); }
+    finally { endAction(action); }
   };
   const castDateVote = async (date: string) => {
     if (!nickname) { setMessage("Najpierw wpisz imię lub ksywkę."); return; }
+    const action = `date:${trip.id}`;
+    if (!beginAction(action)) return;
     try {
       await api.voteDate(trip.id, nickname, date);
+      if (tripIdRef.current !== trip.id) return;
       setDateCounts((current) => ({ ...current, ...(dateChoice && dateChoice !== date ? { [dateChoice]: Math.max(0, (current[dateChoice] ?? 0) - 1) } : {}), [date]: (current[date] ?? 0) + (dateChoice === date ? 0 : 1) }));
       setDateChoice(date);
       setMessage("Zapisaliśmy Twój termin.");
     }
-    catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się zapisać terminu."); }
+    catch (error) { if (tripIdRef.current === trip.id) setMessage(error instanceof Error ? error.message : "Nie udało się zapisać terminu."); }
+    finally { endAction(action); }
   };
   const claimItem = async (item: GearItem) => {
     if (!nickname) { setMessage("Zapisz najpierw swoją ksywkę, żeby wziąć ekwipunek."); return; }
+    const action = `gear:${trip.id}:${item.id}`;
+    if (!beginAction(action)) return;
     try {
       const updated = await api.claimGear(item.id, nickname);
+      if (tripIdRef.current !== trip.id) return;
       setGear((current) => current.map((entry) => entry.id === updated.id ? updated : entry));
       setMessage(`Dopisaliśmy Cię do: ${item.name}.`);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się przypisać ekwipunku."); }
+    } catch (error) { if (tripIdRef.current === trip.id) setMessage(error instanceof Error ? error.message : "Nie udało się przypisać ekwipunku."); }
+    finally { endAction(action); }
   };
   const packItem = async (item: GearItem) => {
     if (!nickname || item.claimedBy !== nickname) { setMessage("Najpierw weź ten element na siebie."); return; }
+    const action = `gear:${trip.id}:${item.id}`;
+    if (!beginAction(action)) return;
     try {
       const updated = await api.packGear(item.id, nickname, !item.isPacked);
+      if (tripIdRef.current !== trip.id) return;
       setGear((current) => current.map((entry) => entry.id === updated.id ? updated : entry));
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się zaktualizować ekwipunku."); }
+    } catch (error) { if (tripIdRef.current === trip.id) setMessage(error instanceof Error ? error.message : "Nie udało się zaktualizować ekwipunku."); }
+    finally { endAction(action); }
   };
   const addGearItem = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -450,10 +554,11 @@ function CrewZone({ trip }: { trip: Trip }) {
     if (!name) return;
     try {
       const created = await api.addGear(trip.id, name);
+      if (tripIdRef.current !== trip.id) return;
       setGear((current) => current.some((item) => item.id === created.id) ? current.map((item) => item.id === created.id ? created : item) : [...current, created]);
       setGearDraft("");
       setMessage("");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się dodać elementu ekwipunku."); }
+    } catch (error) { if (tripIdRef.current === trip.id) setMessage(error instanceof Error ? error.message : "Nie udało się dodać elementu ekwipunku."); }
   };
   const postComment = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -461,10 +566,11 @@ function CrewZone({ trip }: { trip: Trip }) {
     if (!draft.trim()) return;
     try {
       const created = await api.addComment(trip.id, nickname, draft.trim());
+      if (tripIdRef.current !== trip.id) return;
       setComments((current) => [...current, created]);
       setDraft("");
       setMessage("");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Nie udało się dodać komentarza."); }
+    } catch (error) { if (tripIdRef.current === trip.id) setMessage(error instanceof Error ? error.message : "Nie udało się dodać komentarza."); }
   };
 
   return <section className="detail-section crew-zone" id="ekipa">
@@ -473,10 +579,10 @@ function CrewZone({ trip }: { trip: Trip }) {
     <div className="nickname-row"><label htmlFor="nickname">Twoje imię lub ksywka</label><div><input id="nickname" value={inputName} onChange={(event) => setInputName(event.target.value)} placeholder="np. Oskar" maxLength={40} /><button className="button button-dark" onClick={saveName}>{nickname ? "Zapisano" : "Dołącz"} <ArrowRight size={14} /></button></div></div>
     <div className="crew-grid">
       <div className="crew-poll"><div className="poll-title"><span className="eyebrow">GŁOS EKIPY</span><strong>Kto jedzie?</strong></div><div className="vote-options">
-        {([{ value: "jadę", emoji: "🔥", label: "Jadę" }, { value: "może", emoji: "🤔", label: "Może" }, { value: "odpada", emoji: "❌", label: "Odpada" }] as const).map((vote) => <button key={vote.value} className={`vote-option ${choice === vote.value ? "vote-active" : ""}`} onClick={() => void castVote(vote.value)}><span>{vote.emoji}</span><strong>{vote.label}</strong><small>{counts[vote.value] ?? 0} głosów</small></button>)}
+        {([{ value: "jadę", Icon: ThumbsUp, label: "Jadę" }, { value: "może", Icon: CircleHelp, label: "Może" }, { value: "odpada", Icon: ThumbsDown, label: "Odpada" }] as const).map(({ value, Icon, label }) => <button key={value} aria-pressed={choice === value} className={`vote-option ${choice === value ? "vote-active" : ""}`} disabled={pendingActions.has(`vote:${trip.id}`)} onClick={() => void castVote(value)}><Icon size={17} /><strong>{label}</strong><small>{counts[value] ?? 0} głosów</small></button>)}
       </div>
       <div className="poll-progress"><span style={{ width: `${Math.max(counts["jadę"] / Math.max(Object.values(counts).reduce((a, b) => a + b, 0), 1) * 100, 8)}%` }} /></div><p className="poll-footnote">{counts["jadę"] ?? 0} osób już jest na tak</p></div>
-      {trip.details.dates.length > 0 && <div className="date-poll"><div className="poll-title"><span className="eyebrow">ZAKREŚL W KALENDARZU</span><strong>Kiedy pasuje?</strong></div>{trip.details.dates.map((date) => <button className={`date-option ${dateChoice === date ? "date-active" : ""}`} key={date} onClick={() => void castDateVote(date)}><CalendarDays size={15} /><span>{date}</span><small>{dateCounts[date] ?? 0} głosów</small><span className="date-check">{dateChoice === date ? <Check size={14} /> : ""}</span></button>)}<p className="poll-footnote">Wskaż termin, który najbardziej Ci pasuje.</p></div>}
+      {trip.details.dates.length > 0 && <div className="date-poll"><div className="poll-title"><span className="eyebrow">ZAKREŚL W KALENDARZU</span><strong>Kiedy pasuje?</strong></div>{trip.details.dates.map((date) => <button aria-pressed={dateChoice === date} className={`date-option ${dateChoice === date ? "date-active" : ""}`} disabled={pendingActions.has(`date:${trip.id}`)} key={date} onClick={() => void castDateVote(date)}><CalendarDays size={15} /><span>{date}</span><small>{dateCounts[date] ?? 0} głosów</small><span className="date-check">{dateChoice === date ? <Check size={14} /> : ""}</span></button>)}<p className="poll-footnote">Wskaż termin, który najbardziej Ci pasuje.</p></div>}
     </div>
     <div className="gear-list">
       <div className="comments-head"><div><span className="eyebrow">WSPÓLNY EKWIPUNEK</span><h3>Co zabieramy?</h3></div><span className="comment-count">{gear.filter((item) => item.isPacked).length}/{gear.length} spakowane</span></div>
@@ -485,12 +591,12 @@ function CrewZone({ trip }: { trip: Trip }) {
       {gear.length === 0 ? <p className="empty-inline">Lista jest pusta — dodaj pierwszy wspólny element.</p> : gear.map((item) => <div className={`gear-item ${item.isPacked ? "is-packed" : ""}`} key={item.id}>
         <span className="gear-check">{item.isPacked ? <Check size={15} /> : <Bike size={15} />}</span>
         <strong>{item.name}</strong>
-        {item.claimedBy ? <span className="gear-claim">{item.claimedBy}</span> : <button className="gear-action" onClick={() => void claimItem(item)}>Biorę to</button>}
-        {item.claimedBy === nickname && <button className="gear-pack-button" onClick={() => void packItem(item)}>{item.isPacked ? "Spakowane" : "Oznacz jako spakowane"}</button>}
+        {item.claimedBy ? <span className="gear-claim">{item.claimedBy}</span> : <button className="gear-action" disabled={pendingActions.has(`gear:${trip.id}:${item.id}`)} onClick={() => void claimItem(item)}>Biorę to</button>}
+        {item.claimedBy === nickname && <button className="gear-pack-button" disabled={pendingActions.has(`gear:${trip.id}:${item.id}`)} onClick={() => void packItem(item)}>{item.isPacked ? "Spakowane" : "Oznacz jako spakowane"}</button>}
       </div>)}
     </div>
     {message && <p className="form-message" role="status">{message}</p>}
-    <div className="comments-area"><div className="comments-head"><div><span className="eyebrow">POMYSŁY I PODPOWIEDZI</span><h3>Notatki ekipy</h3></div><span className="comment-count">{comments.length} notatek</span></div><form onSubmit={(event) => void postComment(event)} className="comment-form"><input aria-label="Dodaj sugestię" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Znalazłem świetny camping nad jeziorem…" maxLength={1200} /><button type="submit" className="icon-button" aria-label="Wyślij sugestię"><ArrowRight size={17} /></button></form>{comments.length > 0 && <div className="comment-list">{comments.map((comment) => <article className="comment-item" key={comment.id}><span className="comment-avatar">{comment.nickname.slice(0, 1).toUpperCase()}</span><div><strong>{comment.nickname}</strong><small>{new Date(comment.createdAt).toLocaleDateString("pl-PL")}</small><p>{comment.body}</p></div></article>)}</div>}</div>
+    <div className="comments-area"><div className="comments-head"><div><span className="eyebrow">POMYSŁY I PODPOWIEDZI</span><h3>Notatki ekipy</h3></div><span className="comment-count">{comments.length} notatek</span></div><form onSubmit={(event) => void postComment(event)} className="comment-form"><input aria-label="Dodaj sugestię" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Znalazłem świetny kemping nad jeziorem…" maxLength={1200} /><button type="submit" className="icon-button" aria-label="Wyślij sugestię"><ArrowRight size={17} /></button></form>{comments.length > 0 && <div className="comment-list">{comments.map((comment) => <article className="comment-item" key={comment.id}><span className="comment-avatar">{comment.nickname.slice(0, 1).toUpperCase()}</span><div><strong>{comment.nickname}</strong><small>{new Date(comment.createdAt).toLocaleDateString("pl-PL")}</small><p>{comment.body}</p></div></article>)}</div>}</div>
   </section>;
 }
 

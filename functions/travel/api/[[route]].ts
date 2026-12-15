@@ -194,12 +194,27 @@ async function ensureImagesTable(env: Env): Promise<void> {
   ).run();
 }
 
+function validImageBytes(contentType: string, bytes: Uint8Array): boolean {
+  if (contentType === "image/webp") {
+    return bytes.length >= 12
+      && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF"
+      && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP";
+  }
+  if (contentType === "image/jpeg") return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (contentType === "image/png") {
+    return bytes.length >= 8 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, index) => bytes[index] === byte);
+  }
+  return false;
+}
+
 function parseTrip(row: TripRow): TripPayload & { voteCounts?: Record<string, number> } {
   const contents = JSON.parse(row.trip_json) as Record<string, unknown> & { details?: Record<string, unknown> };
   const details = contents.details ?? contents;
   const trainLegs = JSON.parse(row.train_legs_json) as TrainLegPayload[];
   const quote = JSON.parse(row.quote_json) as TripPayload["quote"];
-  const expenses = quote.expenses ?? categorizedExpenses({ distanceKm: row.distance_km, days: row.days, trainLegs, quote });
+  const itinerary = isRecord(details) && Array.isArray(details.itinerary) ? details.itinerary : [];
+  const days = Math.max(1, itinerary.length);
+  const expenses = categorizedExpenses({ distanceKm: row.distance_km, days, trainLegs, quote });
   return {
     id: row.id,
     slug: row.slug,
@@ -217,36 +232,120 @@ function parseTrip(row: TripRow): TripPayload & { voteCounts?: Record<string, nu
     surfaceType: row.surface_type,
     komootUrl: row.komoot_url,
     trainLegs,
-    days: row.days,
+    days,
     transport: row.transport,
     quote: { ...quote, expenses },
     details,
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await request.json();
+    return isRecord(body) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidDate(value: unknown): value is string | null {
+  if (value === null) return true;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
+}
+
+function isSafeWebUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (!value) return true;
+  if (value.startsWith("/") && !value.startsWith("//")) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function isValidDetails(value: unknown): value is Record<string, unknown> & { itinerary: unknown[] } {
+  if (!isRecord(value)) return false;
+  const { route, stops, dates, gallery, itinerary } = value;
+  return Array.isArray(route) && route.length <= 300
+    && route.every((place) => typeof place === "string" && place.length <= 160)
+    && Array.isArray(stops) && stops.length <= 250 && stops.every((stop) => {
+      if (!isRecord(stop)) return false;
+      return typeof stop.name === "string" && stop.name.length <= 160
+        && typeof stop.lat === "number" && Number.isFinite(stop.lat) && Math.abs(stop.lat) <= 90
+        && typeof stop.lng === "number" && Number.isFinite(stop.lng) && Math.abs(stop.lng) <= 180
+        && ["start", "stop", "stay"].includes(String(stop.kind))
+        && typeof stop.description === "string" && stop.description.length <= 1000
+        && (stop.url === undefined || (isSafeWebUrl(stop.url) && stop.url.length <= 2000));
+    })
+    && Array.isArray(dates) && dates.length <= 40
+    && dates.every((date) => typeof date === "string" && date.trim().length > 0 && date.length <= 100)
+    && new Set(dates).size === dates.length
+    && Array.isArray(gallery) && gallery.length <= 80
+    && gallery.every((image) => isSafeWebUrl(image) && image.length <= 2000)
+    && Array.isArray(itinerary) && itinerary.length <= 365 && itinerary.every((day, index) => {
+      if (!isRecord(day) || !isRecord(day.stay)) return false;
+      const stay = day.stay;
+      return day.day === index + 1
+        && typeof day.title === "string" && day.title.length <= 200
+        && typeof day.distanceKm === "number" && Number.isFinite(day.distanceKm) && day.distanceKm >= 0
+        && typeof day.drive === "string" && day.drive.length <= 100
+        && typeof day.description === "string" && day.description.length <= 1500
+        && (day.komootUrl === undefined || (isSafeWebUrl(day.komootUrl) && day.komootUrl.length <= 2000))
+        && typeof stay.name === "string" && stay.name.length <= 160
+        && isSafeWebUrl(stay.url) && stay.url.length <= 2000
+        && typeof stay.price === "number" && Number.isFinite(stay.price) && stay.price >= 0
+        && Array.isArray(stay.tags) && stay.tags.length <= 30
+        && stay.tags.every((tag) => typeof tag === "string" && tag.length <= 80);
+    });
+}
+
 function validTrip(value: unknown): value is TripPayload {
-  if (!value || typeof value !== "object") return false;
+  if (!isRecord(value)) return false;
   const trip = value as Partial<TripPayload>;
+  const details = isValidDetails(trip.details) ? trip.details : null;
+  const quoteValue: unknown = trip.quote;
+  const quote = isRecord(quoteValue) ? quoteValue : null;
+  const quoteLimits: Record<string, number> = {
+    consumption: 100,
+    fuelPrice: 1_000,
+    stayPerNight: 100_000,
+    tolls: 1_000_000,
+    foodPerPersonDay: 100_000,
+    activitiesPerPerson: 100_000,
+    bufferPercent: 100,
+  };
   return typeof trip.id === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(trip.id)
     && typeof trip.slug === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(trip.slug) && trip.slug.length <= 120
     && typeof trip.title === "string" && trip.title.trim().length > 0 && trip.title.length <= 160
     && ["pomysl", "planowanie", "zaklepane"].includes(trip.status ?? "")
     && ["objazdowka", "city-break"].includes(trip.category ?? "")
     && typeof trip.summary === "string" && trip.summary.length <= 1500
-    && typeof trip.coverUrl === "string" && trip.coverUrl.length <= 2000
+    && isSafeWebUrl(trip.coverUrl) && trip.coverUrl.length <= 2000
+    && isValidDate(trip.startDate) && isValidDate(trip.endDate)
     && typeof trip.origin === "string" && trip.origin.length <= 120
     && typeof trip.destination === "string" && trip.destination.length <= 120
-    && Number.isInteger(trip.distanceKm) && (trip.distanceKm ?? -1) >= 0
-    && Number.isInteger(trip.elevationGainM) && (trip.elevationGainM ?? -1) >= 0
+    && Number.isSafeInteger(trip.distanceKm) && (trip.distanceKm ?? -1) >= 0 && (trip.distanceKm ?? 100_001) <= 100_000
+    && Number.isSafeInteger(trip.elevationGainM) && (trip.elevationGainM ?? -1) >= 0 && (trip.elevationGainM ?? 1_000_001) <= 1_000_000
     && ["Asfalt", "Szuter", "Mix"].includes(trip.surfaceType ?? "")
-    && typeof trip.komootUrl === "string" && trip.komootUrl.length <= 2000
+    && isSafeWebUrl(trip.komootUrl) && trip.komootUrl.length <= 2000
     && Array.isArray(trip.trainLegs) && trip.trainLegs.length <= 60 && trip.trainLegs.every(isValidTrainLeg)
+    && new Set(trip.trainLegs.map((leg) => leg.id)).size === trip.trainLegs.length
     && Number.isInteger(trip.days) && (trip.days ?? 0) > 0 && (trip.days ?? 999) <= 365
     && typeof trip.transport === "string" && trip.transport.length <= 80
-    && !!trip.quote && typeof trip.quote === "object"
-    && ["consumption", "fuelPrice", "stayPerNight", "tolls", "foodPerPersonDay", "activitiesPerPerson", "bufferPercent"].every((key) => typeof trip.quote?.[key as keyof TripPayload["quote"]] === "number" && Number.isFinite(trip.quote[key as keyof TripPayload["quote"]] as number))
-    && (trip.quote.expenses === undefined || (Array.isArray(trip.quote.expenses) && trip.quote.expenses.every(isValidExpense)))
-    && !!trip.details && typeof trip.details === "object"
+    && !!quote
+    && Object.entries(quoteLimits).every(([key, limit]) => typeof quote[key] === "number" && Number.isFinite(quote[key]) && Number(quote[key]) >= 0 && Number(quote[key]) <= limit)
+    && (quote.expenses === undefined || (Array.isArray(quote.expenses) && quote.expenses.length <= 500 && quote.expenses.every(isValidExpense)))
+    && !!details && trip.days === Math.max(1, details.itinerary.length)
+    && (trip.startDate === null || trip.endDate === null || trip.startDate <= trip.endDate)
     && (trip.gearItems === undefined || (Array.isArray(trip.gearItems) && trip.gearItems.every((item) => !!item && typeof item.name === "string" && item.name.trim().length > 0 && item.name.length <= 120 && (item.category === undefined || (typeof item.category === "string" && item.category.length <= 60)))));
 }
 
@@ -269,8 +368,8 @@ function isValidTrainLeg(value: unknown): value is TrainLegPayload {
     && typeof leg.departureTime === "string" && leg.departureTime.length <= 20
     && typeof leg.arrivalTime === "string" && leg.arrivalTime.length <= 20
     && typeof leg.carrier === "string" && leg.carrier.trim().length > 0 && leg.carrier.length <= 100
-    && (leg.ticketUrl === undefined || (typeof leg.ticketUrl === "string" && leg.ticketUrl.length <= 2000))
-    && (leg.koleoUrl === undefined || (typeof leg.koleoUrl === "string" && leg.koleoUrl.length <= 2000))
+    && (leg.ticketUrl === undefined || (isSafeWebUrl(leg.ticketUrl) && leg.ticketUrl.length <= 2000))
+    && (leg.koleoUrl === undefined || (isSafeWebUrl(leg.koleoUrl) && leg.koleoUrl.length <= 2000))
     && typeof leg.regularTicketPrice === "number" && Number.isFinite(leg.regularTicketPrice) && leg.regularTicketPrice >= 0
     && typeof leg.bikeTicketPrice === "number" && Number.isFinite(leg.bikeTicketPrice) && leg.bikeTicketPrice >= 0
     && typeof leg.notes === "string" && leg.notes.length <= 1000;
@@ -451,8 +550,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (path === "/api/auth/login" && method === "POST") {
     if (!env.ADMIN_PIN) return fail("Brak sekretu ADMIN_PIN w środowisku Pages Functions.", 503);
     if (!env.SESSION_SECRET || new TextEncoder().encode(env.SESSION_SECRET).length < 24) return fail("Brak poprawnie skonfigurowanego SESSION_SECRET w środowisku Pages Functions.", 503);
-    let body: { pin?: unknown };
-    try { body = await request.json() as { pin?: unknown }; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
     if (typeof body.pin !== "string" || body.pin.length > MAX_COMPARE_BYTES || !constantTimeEqual(body.pin, env.ADMIN_PIN)) return fail("PIN jest nieprawidłowy.", 401);
     const expires = String(Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS);
     const signed = await signature(expires, env.SESSION_SECRET);
@@ -475,8 +574,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
     await ensureImagesTable(env);
     const row = await env.DB.prepare("SELECT content_type, data_base64 FROM images WHERE key = ?").bind(key).first<{ content_type: string; data_base64: string }>();
     if (!row) return fail("Nie znaleźliśmy tego obrazu.", 404);
-    const decoded = atob(row.data_base64);
+    if (!["image/webp", "image/jpeg", "image/png"].includes(row.content_type) || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.data_base64)) {
+      return fail("Zapisany obraz jest uszkodzony.", 500);
+    }
+    let decoded: string;
+    try { decoded = atob(row.data_base64); } catch { return fail("Zapisany obraz jest uszkodzony.", 500); }
     const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+    if (!validImageBytes(row.content_type, bytes)) return fail("Zapisany obraz jest uszkodzony.", 500);
     return new Response(bytes, { headers: {
       "Content-Type": row.content_type,
       "Cache-Control": "public, max-age=31536000",
@@ -488,23 +592,32 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const denied = await requireAdmin(request, env);
     if (denied) return denied;
     const maxImageBytes = 720 * 1024;
-    const contentType = request.headers.get("Content-Type") ?? "";
+    const mediaType = (request.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+    const requestLimit = mediaType === "application/json" ? 1024 * 1024 : maxImageBytes + 64 * 1024;
+    const contentLength = Number(request.headers.get("Content-Length"));
+    if (Number.isFinite(contentLength) && contentLength > requestLimit) return fail("Przesyłane żądanie przekracza dozwolony rozmiar.", 413);
     let imageType: string;
     let imageBytes: Uint8Array;
-    if (contentType.includes("multipart/form-data")) {
+    if (mediaType === "multipart/form-data") {
       let form: FormData;
       try { form = await request.formData(); } catch { return fail("Nie udało się odczytać przesłanego pliku.", 400); }
-      const file = form.get("file");
+      const files = form.getAll("file");
+      if (files.length !== 1) return fail("Prześlij dokładnie jeden plik graficzny.", 400);
+      const file = files[0];
       if (!(file instanceof File)) return fail("W formularzu brakuje pliku.", 400);
+      if (file.size === 0 || file.size > maxImageBytes) return fail("Zdjęcie musi mieć od 1 do 720 KB.", 413);
       imageType = file.type;
       imageBytes = new Uint8Array(await file.arrayBuffer());
-    } else if (contentType.includes("application/json")) {
-      let body: { contentType?: unknown; dataBase64?: unknown };
-      try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
+    } else if (mediaType === "application/json") {
+      const body = await readJsonObject(request);
+      if (!body) return fail("Treść żądania musi zawierać dane jednego obrazu.", 400);
+      if (Object.keys(body).some((key) => key !== "contentType" && key !== "dataBase64")) return fail("Żądanie obrazu zawiera nieznane pola.", 400);
       if (typeof body.contentType !== "string" || typeof body.dataBase64 !== "string") return fail("JSON musi zawierać contentType i dataBase64.", 400);
+      if (!["image/webp", "image/jpeg", "image/png"].includes(body.contentType)) return fail("Dozwolone są obrazy WebP, JPEG i PNG.", 415);
       imageType = body.contentType;
       const encoded = body.dataBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
       if (encoded.length > 980 * 1024) return fail("Zdjęcie po kompresji przekracza limit D1 (720 KB).", 413);
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) return fail("Dane obrazu nie są poprawnym kodowaniem Base64.", 400);
       try { imageBytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0)); } catch { return fail("Nie udało się odczytać danych obrazu.", 400); }
     } else {
       return fail("Prześlij obraz jako FormData albo JSON.", 415);
@@ -512,7 +625,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (imageBytes.length === 0 || imageBytes.length > maxImageBytes) {
       return fail(`Zdjęcie ma ${Math.round(imageBytes.length / 1024)} KB (limit bazy D1 to 720 KB).`, 413);
     }
-    if (!["image/webp", "image/jpeg", "image/png"].includes(imageType)) return fail("Dozwolone są obrazy WebP, JPEG i PNG.", 415);
+    if (!validImageBytes(imageType, imageBytes)) return fail("Zawartość pliku nie odpowiada formatowi obrazu.", 415);
     await ensureImagesTable(env);
     const key = crypto.randomUUID();
     let binary = "";
@@ -537,8 +650,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
 
   const tripGearMatch = path.match(/^\/api\/trips\/([a-zA-Z0-9_-]+)\/gear$/);
   if (tripGearMatch && method === "POST") {
-    let body: { name?: unknown; category?: unknown };
-    try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
     if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 120) return fail("Nazwa elementu musi mieć od 1 do 120 znaków.", 400);
     if (body.category !== undefined && (typeof body.category !== "string" || body.category.trim().length > 60)) return fail("Kategoria może mieć najwyżej 60 znaków.", 400);
     const trip = await env.DB.prepare("SELECT id FROM trips WHERE id = ?").bind(tripGearMatch[1]).first<{ id: string }>();
@@ -571,9 +684,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/api/votes" && method === "POST") {
-    let body: { tripId?: unknown; nickname?: unknown; choice?: unknown };
-    try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
-    if (typeof body.tripId !== "string" || typeof body.nickname !== "string" || body.nickname.trim().length < 1 || body.nickname.length > 40 || !["jadę", "może", "odpada"].includes(String(body.choice))) return fail("Podaj ksywkę i prawidłowy głos.", 400);
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
+    if (typeof body.tripId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.tripId) || typeof body.nickname !== "string" || body.nickname.trim().length < 1 || body.nickname.length > 40 || !["jadę", "może", "odpada"].includes(String(body.choice))) return fail("Podaj ksywkę i prawidłowy głos.", 400);
+    const trip = await env.DB.prepare("SELECT id FROM trips WHERE id = ?").bind(body.tripId).first<{ id: string }>();
+    if (!trip) return fail("Nie znaleźliśmy tego wyjazdu.", 404);
     await env.DB.prepare("INSERT INTO votes (id, trip_id, nickname, choice) VALUES (?, ?, ?, ?) ON CONFLICT(trip_id, nickname) DO UPDATE SET choice = excluded.choice, updated_at = CURRENT_TIMESTAMP").bind(crypto.randomUUID(), body.tripId, body.nickname.trim(), body.choice).run();
     return json({ ok: true });
   }
@@ -593,9 +708,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/api/date-votes" && method === "POST") {
-    let body: { tripId?: unknown; nickname?: unknown; dateOption?: unknown };
-    try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
-    if (typeof body.tripId !== "string" || typeof body.nickname !== "string" || body.nickname.trim().length < 1 || body.nickname.length > 40 || typeof body.dateOption !== "string" || body.dateOption.length > 100) return fail("Podaj ksywkę i jeden z dostępnych terminów.", 400);
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
+    if (typeof body.tripId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.tripId) || typeof body.nickname !== "string" || body.nickname.trim().length < 1 || body.nickname.length > 40 || typeof body.dateOption !== "string" || body.dateOption.trim().length < 1 || body.dateOption.length > 100) return fail("Podaj ksywkę i jeden z dostępnych terminów.", 400);
     const trip = await env.DB.prepare("SELECT trip_json FROM trips WHERE id = ?").bind(body.tripId).first<{ trip_json: string }>();
     if (!trip) return fail("Nie znaleźliśmy tego wyjazdu.", 404);
     const contents = JSON.parse(trip.trip_json) as Record<string, unknown> & { details?: Record<string, unknown> };
@@ -613,8 +728,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
   const gearMatch = path.match(/^\/api\/gear\/([a-zA-Z0-9-]+)$/);
   if (gearMatch && method === "PATCH") {
-    let body: { nickname?: unknown; claim?: unknown; isPacked?: unknown };
-    try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
     if (typeof body.nickname !== "string" || !body.nickname.trim() || body.nickname.length > 40) return fail("Podaj swoją ksywkę, aby zmienić status ekwipunku.", 400);
     if ((body.claim !== undefined && typeof body.claim !== "boolean") || (body.isPacked !== undefined && typeof body.isPacked !== "boolean")) return fail("Nieprawidłowa zmiana statusu ekwipunku.", 400);
     if (body.claim === undefined && body.isPacked === undefined) return fail("Wskaż, czy chcesz wziąć element, czy zmienić status spakowania.", 400);
@@ -632,8 +747,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
   }
   const legacyGearMatch = path.match(/^\/api\/gear\/([a-zA-Z0-9-]+)\/(claim|packed)$/);
   if (legacyGearMatch && method === "POST") {
-    let body: { nickname?: unknown };
-    try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
     if (typeof body.nickname !== "string" || !body.nickname.trim() || body.nickname.length > 40) return fail("Podaj swoją ksywkę, aby zmienić status ekwipunku.", 400);
     const current = await env.DB.prepare("SELECT claimed_by, is_packed FROM gear_items WHERE id = ?").bind(legacyGearMatch[1]).first<{ claimed_by: string | null; is_packed: number }>();
     if (!current) return fail("Nie znaleźliśmy tego elementu ekwipunku.", 404);
@@ -650,9 +765,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return json(result.results ?? []);
   }
   if (path === "/api/comments" && method === "POST") {
-    let body: { tripId?: unknown; nickname?: unknown; body?: unknown };
-    try { body = await request.json() as typeof body; } catch { return fail("Treść żądania musi być poprawnym JSON-em.", 400); }
-    if (typeof body.tripId !== "string" || typeof body.nickname !== "string" || body.nickname.trim().length < 1 || body.nickname.length > 40 || typeof body.body !== "string" || body.body.trim().length < 1 || body.body.length > 1200) return fail("Komentarz musi mieć od 1 do 1200 znaków i zawierać ksywkę.", 400);
+    const body = await readJsonObject(request);
+    if (!body) return fail("Treść żądania musi być poprawnym obiektem JSON.", 400);
+    if (typeof body.tripId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(body.tripId) || typeof body.nickname !== "string" || body.nickname.trim().length < 1 || body.nickname.length > 40 || typeof body.body !== "string" || body.body.trim().length < 1 || body.body.length > 1200) return fail("Komentarz musi mieć od 1 do 1200 znaków i zawierać ksywkę.", 400);
+    const trip = await env.DB.prepare("SELECT id FROM trips WHERE id = ?").bind(body.tripId).first<{ id: string }>();
+    if (!trip) return fail("Nie znaleźliśmy tego wyjazdu.", 404);
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
     await env.DB.prepare("INSERT INTO comments (id, trip_id, nickname, body) VALUES (?, ?, ?, ?)").bind(id, body.tripId, body.nickname.trim(), body.body.trim()).run();
@@ -674,7 +791,6 @@ export async function onRequest({ request, env }: PageContext): Promise<Response
     return await handle(request, env);
   } catch (error) {
     console.error("Pages API request failed", error);
-    const detail = error instanceof Error ? error.message : "Nieznany błąd";
-    return fail(`Błąd serwera: ${detail}`, 500);
+    return fail("Wystąpił błąd serwera. Spróbuj ponownie później.", 500);
   }
 }

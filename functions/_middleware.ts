@@ -62,12 +62,14 @@ function costPerPerson(row: TripRow): number {
     bufferPercent?: number;
   };
   const legs = JSON.parse(row.train_legs_json) as Array<{ regularTicketPrice?: number; bikeTicketPrice?: number }>;
-  const stays = Math.max(row.days - 1, 1) * (quote.stayPerNight ?? 0);
+  const contents = JSON.parse(row.trip_json) as { details?: { itinerary?: unknown[] } };
+  const days = Math.max(1, contents.details?.itinerary?.length ?? row.days);
+  const stays = Math.max(days - 1, 1) * (quote.stayPerNight ?? 0);
   const railPerPerson = legs.reduce((total, leg) => total + (leg.regularTicketPrice ?? 0) + (leg.bikeTicketPrice ?? 0), 0);
   const fuel = row.distance_km * (quote.consumption ?? 0) / 100 * (quote.fuelPrice ?? 0);
   const shared = fuel + stays + (quote.tolls ?? 0);
   const perPerson = quote.foodPerPersonDay ?? 0;
-  const subtotal = shared + (railPerPerson + perPerson * row.days + (quote.activitiesPerPerson ?? 0)) * 4;
+  const subtotal = shared + (railPerPerson + perPerson * days + (quote.activitiesPerPerson ?? 0)) * 4;
   return Math.round((subtotal * (1 + (quote.bufferPercent ?? 0) / 100)) / 4);
 }
 

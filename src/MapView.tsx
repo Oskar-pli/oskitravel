@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
+import { MapContainer, Marker, Polyline, TileLayer, Tooltip, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
 import markerIcon from "leaflet/dist/images/marker-icon.png";
@@ -16,28 +16,39 @@ L.Icon.Default.mergeOptions({
 function isValidCoord(stop: Stop): boolean {
   return Number.isFinite(stop.lat)
     && Number.isFinite(stop.lng)
-    && (Math.abs(stop.lat) > 0.001 || Math.abs(stop.lng) > 0.001);
+    && Math.abs(stop.lat) <= 90
+    && Math.abs(stop.lng) <= 180;
 }
 
 function FitRoute({ stops }: { stops: Stop[] }) {
   const map = useMap();
   useEffect(() => {
     const valid = stops.filter(isValidCoord);
+    let frame = 0;
     const fit = () => {
-      map.invalidateSize();
-      if (valid.length > 1) {
-        const bounds = L.latLngBounds(valid.map(({ lat, lng }) => [lat, lng]));
-        map.fitBounds(bounds, { padding: [36, 36] });
-      } else if (valid.length === 1) {
-        map.setView([valid[0].lat, valid[0].lng], 11);
-      }
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (map.getContainer().clientWidth === 0 || map.getContainer().clientHeight === 0) return;
+          map.invalidateSize({ pan: false });
+          if (valid.length > 1) {
+            const bounds = L.latLngBounds(valid.map(({ lat, lng }) => [lat, lng]));
+          map.fitBounds(bounds, { padding: [44, 44], maxZoom: 12 });
+          } else if (valid.length === 1) {
+          map.setView([valid[0].lat, valid[0].lng], 10);
+        }
+      });
     };
     fit();
     const observer = new ResizeObserver(() => {
       if (map.getContainer().clientWidth > 0) fit();
     });
     observer.observe(map.getContainer());
-    return () => observer.disconnect();
+    window.addEventListener("resize", fit);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", fit);
+    };
   }, [map, stops]);
   return null;
 }
@@ -77,8 +88,9 @@ export function MapView({
     : [53.4285, 14.5528];
 
   return (
-    <div className="map-frame" style={{ height: 380, width: "100%", borderRadius: 18, overflow: "hidden", position: "relative" }}>
-      <MapContainer center={center} zoom={validStops.length ? 9 : 6} scrollWheelZoom={false} className="route-map" style={{ height: "100%", width: "100%" }}>
+    <div className="map-frame">
+      <MapContainer center={center} zoom={validStops.length ? 9 : 6} scrollWheelZoom={false} zoomControl={false} className="route-map">
+        <ZoomControl zoomInTitle="Powiększ mapę" zoomOutTitle="Pomniejsz mapę" />
         <TileLayer
           attribution='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>'
           url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"

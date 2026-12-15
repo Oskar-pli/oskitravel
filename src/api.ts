@@ -29,11 +29,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: "same-origin",
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: string } | null;
+    const body = response.headers.get("content-type")?.includes("application/json")
+      ? await response.json().catch(() => null) as { error?: string } | null
+      : null;
     throw new Error(body?.error ?? `Nie udało się wykonać żądania (${response.status}).`);
   }
   if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("Serwer nie zwrócił danych w oczekiwanym formacie.");
+  }
+  try {
+    return await response.json() as T;
+  } catch {
+    throw new Error("Otrzymana odpowiedź serwera jest nieprawidłowa. Spróbuj ponownie później.");
+  }
 }
 
 export const api = {

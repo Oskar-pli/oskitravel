@@ -19,7 +19,7 @@ export interface CostEstimate {
 export function discountPercentFor(discount: RailDiscount, customPercent = 0): number {
   if (discount === "szkolna") return 37;
   if (discount === "studencka") return 51;
-  if (discount === "custom") return Math.min(100, Math.max(0, customPercent));
+  if (discount === "custom") return Number.isFinite(customPercent) ? Math.min(100, Math.max(0, customPercent)) : 0;
   return 0;
 }
 
@@ -46,7 +46,7 @@ export function estimateTrip(trip: Trip, crew: number, discountPercent = 0): Cos
     .filter((expense) => expense.category === category)
     .reduce((sum, expense) => sum + expense.amount * (expense.perPerson ? crew : 1), 0);
 
-  const clampedDiscount = Math.min(100, Math.max(0, discountPercent));
+  const clampedDiscount = Number.isFinite(discountPercent) ? Math.min(100, Math.max(0, discountPercent)) : 0;
   const originalTrain = amountFor("train");
   const discountedTrain = originalTrain * (1 - clampedDiscount / 100);
   const trainSavings = originalTrain - discountedTrain;
@@ -62,9 +62,10 @@ export function estimateTrip(trip: Trip, crew: number, discountPercent = 0): Cos
     .filter((expense) => expense.category === "other" && expense.name !== "Dojazd" && expense.name !== "Przewóz roweru")
     .reduce((sum, expense) => sum + expense.amount * (expense.perPerson ? crew : 1), 0);
 
-  const totalBeforeBuffer = discountedTrain + bikeTickets + fuel + stays + ferries + food + other;
-  const buffer = totalBeforeBuffer * trip.quote.bufferPercent / 100;
-  const total = totalBeforeBuffer + buffer;
+  const nonTrain = bikeTickets + fuel + stays + ferries + food + other;
+  const fullPriceSubtotal = originalTrain + nonTrain;
+  const buffer = fullPriceSubtotal * trip.quote.bufferPercent / 100;
+  const total = discountedTrain + nonTrain + buffer;
   return {
     expenses,
     originalTrain,

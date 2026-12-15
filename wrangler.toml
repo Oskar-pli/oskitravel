@@ -1,13 +1,9 @@
-name = "nasza-objazdowka"
+name = "oskitravel"
 compatibility_date = "2024-12-30"
 pages_build_output_dir = "dist"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "nasza-objazdowka"
-database_id = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+database_id = "b497e27d-e8f2-4ef4-9303-ab8b3ec41e3c"
 migrations_dir = "migrations"
-
-[[r2_buckets]]
-binding = "BUCKET"
-bucket_name = "nasza-objazdowka-zdjecia"
